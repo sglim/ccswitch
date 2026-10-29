@@ -102,12 +102,12 @@ Next target: Account-3 (cold-warmup — 5h window untouched)
 | `--why <명령>` | picker 판단 근거를 stderr 로 출력 (예: `--why --show-usage`). **LLM·API 호출 없음** — 이미 계산된 값을 찍기만 하므로 결과가 달라지지 않고 비용·지연도 0 |
 | `--fable-priority [on\|off]` | **Fable 우선 모드** 토글 (기본 off). 인자 없이 실행하면 현재 상태 표시 |
 | `--set-fable-handicap <num> <pct>` | 계정별 **Fable handicap** (0–100). 100 = 그 계정 Fable 을 가장 마지막에 사용 |
-| `--refresh [num...]` | 만료된 백업 토큰을 `claude -p` 로 갱신해 사용량을 다시 볼 수 있게 한다. 지금 쓰는 계정은 제외. 계정마다 Haiku 호출 1번(그 계정의 5h 창이 시작됨). 이미 죽은 토큰은 재로그인 안내 |
+| `--refresh [num...]` | 만료된 백업 토큰을 `claude doctor` 로 갱신해 사용량을 다시 볼 수 있게 한다. 지금 쓰는 계정은 제외. 모델을 부르지 않아 5h 창·과금 없음. 이미 죽은 토큰은 재로그인 안내. `--tick` 이 매시 sweep 분에 자동으로도 돌린다 |
 | `--relogin <num>` | **전환하지 않고** 그 계정만 다시 로그인한다 — refresh 가 만료된 계정(`--list` 의 `refresh 만료`)용. 임시 설정 폴더에서 `claude auth login` 을 띄우고(브라우저가 안 열리면 주소를 열어 받은 코드를 붙여 넣는다 — ssh 로 들어와도 된다), 로그인한 계정이 그 번호의 계정일 때만 백업 칸에 저장. 지금 세션들의 로그인은 그대로다 |
 | `--relogin-tg <num> [맥]` | (hub 맥에서) 그 맥·계정 로그인 링크를 **텔레그램으로** 보낸다. 폰에서 로그인하고 나온 코드를 답장하면 그 맥이 저장하고 hub 가 「✅」로 답한다. hub 는 매시 모든 맥의 만료 임박 로그인을 스스로 보낸다(아래 「텔레그램으로 다시 로그인」) |
 | `--sync-current` | 현재 계정 백업을 live 키체인/config 로 새로고침 |
 | `--agent-install` | macOS LaunchAgent 설치 (매분 `--tick`) |
-| `--tick` | LaunchAgent 용 1분 tick: ①현재 계정 100% 포화 시 즉시 전환 ②다른 계정의 7d 주간한도가 방금 리셋되면 그 계정으로 즉시 전환 ③매시 한 번 정기 switch-lowest (분은 호스트 이름 해시로 PC 마다 다름, `CCSWITCH_SWEEP_MINUTE=0..59` 로 고정). 그 외엔 no-op |
+| `--tick` | LaunchAgent 용 1분 tick: ①현재 계정 100% 포화 시 즉시 전환 ②다른 계정의 7d 주간한도가 방금 리셋되면 그 계정으로 즉시 전환 ③매시 한 번 만료된 백업 토큰 자동 갱신(`--refresh`, `CCSWITCH_AUTO_REFRESH=0` 이면 끔) 후 정기 switch-lowest (분은 호스트 이름 해시로 PC 마다 다름, `CCSWITCH_SWEEP_MINUTE=0..59` 로 고정). 그 외엔 no-op |
 | `--unstick` | tmux 칸에 뜬 Claude Code 한도 고르기 창을 1번(Stop)으로만 닫고, 입력창이 비었으면 「이어 가기」 한 줄을 넣는다(3번 usage credits 는 절대 고르지 않음). `~/.claude-switch-backup/unstick-on` 이 있는 맥에서는 `--tick` 이 매분 한다. 같은 칸이 5분 안에 또 막히면 지금 계정을 막힌 것으로 보고 다시 고른다 |
 | `--agent-status` | `launchctl print` 으로 agent 상태 |
 | `--agent-kick` | agent 즉시 트리거 (`launchctl kickstart`) |
@@ -311,7 +311,7 @@ rm -rf ~/.claude-switch-backup
 
 ## 문제 해결
 
-**"accessToken expired; skipping"** — 해당 계정의 OAuth 토큰 만료. ccswitch 는 토큰 refresh 를 직접 수행하지 않습니다. 그 계정으로 한 번 switch 하면 Claude Code 가 다음 호출 시 refresh 합니다. picker 의 `stale` tier 가 정확히 이런 만료 계정을 우선 선택하도록 설계됨.
+**"accessToken expired; skipping"** — 해당 계정의 OAuth 토큰 만료. 쉬는 계정은 약 8시간이면 이 상태가 된다. LaunchAgent 가 켜져 있으면 매시 sweep 분에 `--refresh` 가 자동으로 갱신하고, 바로 보려면 `ccswitch.sh --refresh <num>`. ccswitch 는 토큰 refresh 를 직접 수행하지 않고 Claude Code(`claude doctor`)에게 맡긴다. 갱신이 「refresh 토큰이 이미 죽음」 으로 실패하면 그 계정으로 `/login` 후 `--add-account`.
 
 **텔레그램으로 다시 로그인** — 맥 앞에 앉아 `--relogin` 을 치는 대신 폰으로 끝낸다. 봇은 한 맥(**hub**)에만 둔다.
 1. hub 는 정기 분(매시 한 번)에 자기와 등록된 맥들에 ssh 로 들어가, 48시간 안에 만료되거나 이미 죽은 로그인(지금 쓰는 계정 제외)마다 그 맥에서 `claude auth login` 을 tmux 안에 띄워 두게 하고, 받은 링크를 보낸다(`🔑 [맥 · 번호] 메일` · 조직 「개인/단체 — 이름」).
