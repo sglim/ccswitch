@@ -2732,7 +2732,8 @@ cmd_unstick() {
 
 # 자동 갱신 대상: access token 이 10분 안에 만료(또는 이미 만료)되고 refresh token 은
 # 살아 있는, 어느 풀도 쓰지 않는 계정 번호. refresh 가 죽은 계정은 doctor 로 살릴 수
-# 없으므로 빼야 매시 헛도는 호출이 안 생김. refreshTokenExpiresAt 이 없는 옛 자격증명은 시도.
+# 없으므로 빼야 매시 헛도는 호출이 안 생김 — 만료 시각이 지났거나, 갱신이 거절돼
+# refresh-dead 기록(refresh_revoked)이 남은 토큰. refreshTokenExpiresAt 이 없는 옛 자격증명은 시도.
 auto_refresh_targets() {
     local active n email cred access_ms refresh_ms now_ms
     active=$(pool_active_accounts)
@@ -2749,6 +2750,7 @@ auto_refresh_targets() {
         (( access_ms > now_ms + 600000 )) && continue
         refresh_ms=$(creds_refresh_expires_at "$cred")
         (( refresh_ms > 0 && refresh_ms <= now_ms )) && continue
+        refresh_revoked "$cred" && continue
         echo "$n"
     done
 }
@@ -3747,7 +3749,14 @@ cmd_refresh() {
             ok=$((ok+1))
         else
             first=$( { echo "$out" | grep -v '^Warning: no stdin' || true; } | head -1 | cut -c1-70 )
-            if [[ "$out" == *"could not be refreshed"* || "$out" == *"/login"* ]]; then
+            # doctor 는 refresh 가 거절되면 아무 문구 없이 rc=0 으로 끝나고 자격증명의 토큰을
+            # 빈 문자열로 비움(2.1.314 실측). 타임아웃·doctor 동작 변경으로 갱신을 못 한
+            # 경우는 토큰이 원래 값 그대로 남아 이것과 구별됨.
+            if [[ -n "${new//[[:space:]]/}" && -z "$(jq -r '.claudeAiOauth.refreshToken // ""' <<<"$new" 2>/dev/null)" ]]; then
+                reason="refresh 토큰이 이미 죽음(Claude Code 가 자격증명을 비움) — ccswitch.sh --relogin $n 필요"
+                first=""
+                mark_refresh_dead "$n" "$creds"
+            elif [[ "$out" == *"could not be refreshed"* || "$out" == *"/login"* ]]; then
                 reason="refresh 토큰이 이미 죽음 — ccswitch.sh --relogin $n 필요"
                 # 표·전환 후보가 알도록 남긴다. 「/login」만 보인 경우는 다른 실패일 수 있어 남기지 않는다.
                 [[ "$out" == *"could not be refreshed"* ]] && mark_refresh_dead "$n" "$creds"
