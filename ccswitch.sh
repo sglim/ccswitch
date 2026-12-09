@@ -3154,7 +3154,18 @@ perform_switch() {
     
     # Merge with current config and validate
     local merged_config
-    merged_config=$(jq --argjson oauth "$oauth_section" '.oauthAccount = $oauth' "$(get_claude_config_path)" 2>/dev/null)
+    # approvedAccountMoves: 계정이 바뀌면 떠 있던 세션마다 「This session belongs to another account」
+    # 창이 뜬다. 거기서 «don't ask again» 을 고른 것과 같은 키를 관리 중인 계정끼리 모든 방향으로 미리 넣는다.
+    # 문서에 없는 내부 키라(2.1.340 실측) 판이 바뀌어 안 먹히면 창이 다시 뜰 뿐이다.
+    local moves
+    moves=$(jq -c '[.accounts[] | select((.uuid // "") != "" and (.organizationUuid // "") != "")
+        | "login:\(.uuid):\(.organizationUuid)"] | unique as $ids
+        | [$ids[] as $a | $ids[] as $b | select($a != $b) | {key: "\($a)>\($b)", value: true}] | from_entries' \
+        "$SEQUENCE_FILE" 2>/dev/null) || moves='{}'
+    [[ -n "$moves" ]] || moves='{}'
+    merged_config=$(jq --argjson oauth "$oauth_section" --argjson moves "$moves" \
+        '.oauthAccount = $oauth | .approvedAccountMoves = ($moves + (.approvedAccountMoves // {}))' \
+        "$(get_claude_config_path)" 2>/dev/null)
     if [[ $? -ne 0 ]]; then
         echo "Error: Failed to merge config"
         exit 1
