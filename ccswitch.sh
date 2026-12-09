@@ -3822,7 +3822,19 @@ account_org_kind() {
     esac
 }
 
-# 이 맥에서 다시 로그인이 필요한 계정의 로그인을 띄우고, 계정마다 한 줄씩 찍는다(--relogin-tg-prepare [번호]).
+# 이 맥의 계정 가운데 다시 로그인 링크를 텔레그램 말고 다른 도구(슬랙 봇 등)가 보내는 계정인가.
+# 이 맥의 sequence.json .settings.reloginElsewhere 에 메일 꼴(glob)을 적는다. 예: ["*@example.com"].
+# hub 가 부르는 기본 --relogin-tg-prepare·--relogin-tg-pending 은 이 계정을 건너뛰고, --elsewhere 를 붙이면 이 계정만 본다.
+# 그래서 한 계정이 두 길로 가지 않는다. 설정이 없으면 예전과 같다(모두 텔레그램 쪽).
+relogin_elsewhere() {
+    local email="$1" g
+    while IFS= read -r g; do
+        [[ -n "$g" && "$email" == $g ]] && return 0
+    done < <(jq -r '.settings.reloginElsewhere // [] | .[]? | strings' "$SEQUENCE_FILE" 2>/dev/null)
+    return 1
+}
+
+# 이 맥에서 다시 로그인이 필요한 계정의 로그인을 띄우고, 계정마다 한 줄씩 찍는다(--relogin-tg-prepare [번호] [--elsewhere]).
 #   번호<US>메일<US>조직<US>상태<US>링크      — hub 가 이것으로 메시지를 만든다.
 # 번호를 주면 그 계정만(이미 기다리는 로그인이 있어도 새로 띄운다). 안 주면 RELOGIN_TG_AHEAD_HOURS 안에 만료되거나 죽은
 # 로그인(지금 쓰는 계정 제외 — 그 로그인은 세션이 쓰는 중이라, 죽으면 tick 이 옮기고 그 뒤에 잡힌다)을
@@ -3830,7 +3842,15 @@ account_org_kind() {
 # 로그인은 키체인을 쓸 수 있는 화면 세션의 tmux 서버에서 돌아야 한다 — ssh 로 불렸는데 tmux 서버가
 # 없으면(새로 띄우면 ssh 세션 쪽이라 키체인이 잠김) 아무것도 하지 않는다.
 cmd_relogin_tg_prepare() {
-    local only="${1:-}" n email cred refresh_ms live=" " p sent_hash sent_at started now url state when T
+    local only="" elsewhere=0 n email cred refresh_ms live=" " p sent_hash sent_at started now url state when T
+    while (( $# )); do
+        case "$1" in
+            --elsewhere) elsewhere=1 ;;
+            "") ;;
+            *) only="$1" ;;
+        esac
+        shift
+    done
     T=$(find_tmux) || { echo "tmux 가 없다." >&2; return 1; }
     if [[ -n "${SSH_CONNECTION:-}" ]] && ! "$T" ls >/dev/null 2>&1; then
         echo "화면 세션의 tmux 서버가 없다 — 키체인을 못 쓰므로 건너뛴다." >&2
@@ -3842,6 +3862,14 @@ cmd_relogin_tg_prepare() {
         [[ -n "$only" && "$n" != "$only" ]] && continue
         email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
         [[ -s "$BACKUP_DIR/configs/.claude-config-${n}-${email}.json" ]] || continue
+        if relogin_elsewhere "$email"; then
+            if [[ "$elsewhere" != 1 ]]; then
+                [[ -n "$only" ]] && echo "계정 $n 은 .settings.reloginElsewhere 라 다른 도구가 보낸다 — 건너뛴다." >&2
+                continue
+            fi
+        elif [[ "$elsewhere" == 1 ]]; then
+            continue
+        fi
         cred=$(read_account_credentials "$n" "$email")
         refresh_ms=$(jq -r '.claudeAiOauth.refreshTokenExpiresAt // 0' <<<"$cred" 2>/dev/null || echo 0)
         [[ "$refresh_ms" =~ ^[0-9]+$ ]] || refresh_ms=0
@@ -3934,12 +3962,17 @@ cmd_relogin_tg_code() {
     return 2
 }
 
-# 코드를 기다리는 계정 번호들(--relogin-tg-pending).
+# 코드를 기다리는 계정 번호들(--relogin-tg-pending [--elsewhere]). reloginElsewhere 계정은 --elsewhere 일 때만.
 relogin_tg_pending() {
-    local d n
+    local d n email mine want=0
+    [[ "${1:-}" == --elsewhere ]] && want=1
     for d in "${RELOGIN_TG_PREFIX}"*; do
         [[ -d "$d" ]] || continue
         n="${d##*.}"
+        email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE" 2>/dev/null || true)
+        mine=0
+        if relogin_elsewhere "$email"; then mine=1; fi
+        [[ "$mine" == "$want" ]] || continue
         relogin_tg_alive "$n" && echo "$n"
     done
     return 0
@@ -4763,6 +4796,7 @@ show_usage() {
     echo "  --refresh [num...]                         만료된 백업 토큰을 claude -p 로 갱신 (지금 쓰는 계정 제외, 계정당 Haiku 1회)"
     echo "  --relogin <num>                            전환하지 않고 그 계정만 다시 로그인 (refresh 만료 계정용, 브라우저 로그인)"
     echo "  --relogin-tg <num> [맥]                    (hub 맥) 그 맥·계정 로그인 링크를 텔레그램으로 보내고, 답장한 코드로 다시 로그인"
+    echo "  --relogin-tg-prepare [num] [--elsewhere]   다시 로그인을 띄우고 링크를 찍는다. --elsewhere 는 .settings.reloginElsewhere 계정만(다른 도구용)"
     echo "  --agent-install                            Install/update the macOS LaunchAgent (recommended on macOS)"
     echo "  --agent-status                             Show LaunchAgent state (launchctl print)"
     echo "  --agent-kick                               Trigger the LaunchAgent now (launchctl kickstart)"
@@ -4872,7 +4906,7 @@ main() {
             ;;
         --relogin-tg-prepare)
             shift
-            cmd_relogin_tg_prepare "${1:-}"
+            cmd_relogin_tg_prepare "$@"
             ;;
         --relogin-tg-run)
             shift
@@ -4883,7 +4917,8 @@ main() {
             cmd_relogin_tg_code "$1"
             ;;
         --relogin-tg-pending)
-            relogin_tg_pending
+            shift
+            relogin_tg_pending "${1:-}"
             ;;
         --relogin-tg-scan)
             relogin_tg_scan

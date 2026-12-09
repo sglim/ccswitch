@@ -325,6 +325,7 @@ rm -rf ~/.claude-switch-backup
 - `name`: hub 자신의 이름, `hub`: 다른 맥 이름 → ssh 주소(메시지의 `[m5 · 4]`).
 - 봇 토큰·채팅 ID 는 환경변수에서 읽는다(기본 이름 `CCSWITCH_TELEGRAM_BOT_TOKEN`·`CCSWITCH_TELEGRAM_CHAT_ID`, `tokenVar`·`chatVar` 로 바꿀 수 있음). LaunchAgent 는 셸 환경이 없어서 `~/.envrc` 의 `export` 줄을 읽는다. 값을 다른 파일에 옮겨 적지 않는다.
 - 손으로: hub 에서 `ccswitch.sh --relogin-tg <번호> [맥 이름]`.
+- **일부 계정은 다른 도구로 받기**: 그 계정이 있는 맥의 `sequence.json` 에 `"settings": { "reloginElsewhere": ["*@example.com"] }` 처럼 메일 꼴(glob)을 적으면, hub 는 그 맥의 그 계정을 건너뛴다(링크도, 답장 없는 코드의 행선지도). 다른 도구(슬랙 봇 등)는 그 맥에서 `ccswitch.sh --relogin-tg-prepare --elsewhere` 로 그 계정의 링크만 받아 보내고, 받은 코드는 `ccswitch.sh --relogin-tg-code <번호>` 의 표준입력으로 넣는다. 한 계정이 두 길로 가지 않는다. 맥마다 따로 정하므로, 설정이 없는 맥은 예전처럼 모두 텔레그램으로 간다.
 
 **로그인 만료 (refresh token)** — refresh token 은 **로그인한 때부터 28일로 고정**이고, 갱신(회전)하거나 그 계정을 써도 늘지 않는다. 늘리는 방법은 다시 로그인하는 것뿐이다. 표의 `Login` 칸이 만료까지 남은 시간이다(지금 쓰는 계정은 live 로그인 기준).
 - **만료 24시간 전**: 「Claude Code 로그인 곧 만료」 알림을 한 번 보내고, `--show-usage` 에도 한 줄 남긴다. 다른 계정은 `ccswitch.sh --relogin <번호>`(전환하지 않음), 지금 쓰는 계정은 세션에서 `/login`.
