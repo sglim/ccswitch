@@ -3930,11 +3930,20 @@ $url") || true
     done <<<"$lines"
 }
 
-# stdin 의 코드를 계정 N 의 기다리는 로그인에 넣고(--relogin-tg-code), 로그인이 끝나 결과가 나오면 찍는다.
+# stdin 의 코드를 계정 N 의 기다리는 로그인에 넣고(--relogin-tg-code <번호> [--elsewhere]), 로그인이 끝나 결과가 나오면 찍는다.
 # 기다리는 로그인이 없으면 1, 코드는 넣었는데 결과가 RELOGIN_TG_RESULT_WAIT 안에 안 나오면 2.
+# reloginElsewhere 계정은 --elsewhere 로만 넣는다 — 기본(hub)으로 오면 3. 텔레그램에 남은 옛 링크에 답한 코드가
+# 다른 도구가 띄운 로그인을 깨뜨리지 않게. 반대로 --elsewhere 인데 그 계정이 아니면 1.
 readonly RELOGIN_TG_RESULT_WAIT=90
 cmd_relogin_tg_code() {
-    local n="$1" D="${RELOGIN_TG_PREFIX}$1" R="${RELOGIN_TG_PREFIX}result.$1" code w i
+    local n="$1" D="${RELOGIN_TG_PREFIX}$1" R="${RELOGIN_TG_PREFIX}result.$1" code w i email mine=0
+    email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE" 2>/dev/null || true)
+    if relogin_elsewhere "$email"; then mine=1; fi
+    if [[ "${2:-}" == --elsewhere ]]; then
+        [[ "$mine" == 1 ]] || return 1
+    elif [[ "$mine" == 1 ]]; then
+        return 3
+    fi
     IFS= read -r code || true
     [[ -n "$code" ]] || return 1
     relogin_tg_alive "$n" || return 1
@@ -4083,6 +4092,8 @@ relogin_tg_route() {
             tg_send "[$name · $n] $out" "$mid" >/dev/null || true
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] relogin code → [$name · $n] ${out%%$'\n'*}" ;;
         2)  tg_send "[$name · $n] 코드는 넣었는데 결과가 늦습니다 — 잠시 뒤 표(Login 칸)로 확인해 주세요." "$mid" >/dev/null || true ;;
+        3)  tg_react "$link" "👎"
+            tg_send "[$name · $n] 이 계정은 그 맥 설정(reloginElsewhere)에 따라 다른 곳으로 다시 로그인 링크를 받습니다 — 그쪽 링크로 해 주세요." "$mid" >/dev/null || true ;;
         *)  tg_react "$link" "👎"
             tg_send "[$name · $n] 그 로그인은 이미 닫혔습니다 — 새 링크를 보냅니다." "$mid" >/dev/null || true
             relogin_tg_send "$name" "$n" || true ;;
@@ -4914,7 +4925,7 @@ main() {
             ;;
         --relogin-tg-code)
             shift
-            cmd_relogin_tg_code "$1"
+            cmd_relogin_tg_code "$@"
             ;;
         --relogin-tg-pending)
             shift
