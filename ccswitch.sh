@@ -38,7 +38,8 @@ readonly CRON_COMMAND="--tick"
 # Anthropic OAuth usage API constants (see claude-hud usage-api.js)
 readonly USAGE_API_URL="https://api.anthropic.com/api/oauth/usage"
 readonly USAGE_API_BETA="oauth-2025-04-20"
-readonly USAGE_API_UA="claude-code/2.1"
+# Claude Code 와 같은 머리글이어야 초기화권(cedar_ember)이 온다 — 아니면 「surface」로 대상에서 빠진다.
+readonly USAGE_API_UA="claude-cli/2.1.283 (external, cli)"
 readonly USAGE_API_TIMEOUT=5
 
 # Per-account usage cache. Only display paths (--show-usage, TUI) read it;
@@ -1149,6 +1150,149 @@ get_next_account_number() {
 # accessToken has expired, and call Anthropic's OAuth usage API. See
 # claude-hud project ("usage-api.js") — https://github.com/Piebald-AI/claude-hud
 # for the shape reference.
+# ── 초기화권(Claude Code 의 「cedar_ember」) ──────────────────────────────────
+# 사용량 API 에 cedar_ember=1 을 붙이면 계정의 초기화권(grants[])이 온다 — 「One full limit reset
+# (November 2026)」처럼 한 번 쓰면 7d 사용량을 지워 주는 권이다(자연 리셋 시각은 그대로).
+# Claude Code 는 한도 벽에서 「초기화할까요」 하고 묻는데, ccswitch 는 99% 에서 미리 옮기므로 그 물음이
+# 뜨지 않는다 — 그래서 ccswitch 가 직접 쓴다(2026-12-09). 머리글(User-Agent·x-app)이 Claude Code 와
+# 같아야 한다 — 아니면 모든 계정이 eligible=false·ineligible_reason="surface" 로 온다.
+# 다루는 것은 7d(seven_day)를 지우는 권뿐이다. Fable 권(seven_day_overage_included 만 지움)은 두고 본다.
+readonly RESET_GRANT_DIR="$BACKUP_DIR/reset-grant"
+# 권이 끝나기 이만큼 전부터는 7d 가 조금이라도 있으면 쓴다 — 버리느니 쓴다.
+readonly RESET_GRANT_LEAD=1800
+# 쓴 기록(사람이 읽는 한 줄씩). hub 가 텔레그램으로 옮긴다(reset_claims_forward).
+readonly RESET_CLAIM_LOG="$BACKUP_DIR/reset-claims.log"
+
+# 응답의 초기화권을 계정 칸에 남긴다: "<grant id> <끝 epoch>". 7d 를 지우는 권이 없으면 지운다.
+# 대상이 아니라는 응답(surface 등)이면 손대지 않는다.
+save_reset_grant() {
+    local f="$RESET_GRANT_DIR/account-$1" response="$2" line
+    jq -e '.cedar_ember.eligible == true' <<<"$response" >/dev/null 2>&1 || return 0
+    line=$(jq -r '
+        def epoch: (. // "") | sub("\\.[0-9]+"; "") | sub("[+-][0-9]{2}:[0-9]{2}$"; "Z")
+            | if . == "" then 9999999999 else (try (strptime("%Y-%m-%dT%H:%M:%SZ") | mktime) catch 9999999999) end;
+        [.cedar_ember.grants[]?
+         | select(any(.clears[]?; . == "seven_day"))
+         | select((.resets_left // 0) > 0 and (.paused // false) == false)
+         | select(.usable_now == true or .use_requires_limit == true)
+         | [.id, (.ends_at | epoch)]]
+        | sort_by(.[1]) | .[0] // empty | "\(.[0]) \(.[1])"' <<<"$response" 2>/dev/null) || return 0
+    /bin/mkdir -p "$RESET_GRANT_DIR" 2>/dev/null
+    if [[ -n "$line" ]]; then printf '%s\n' "$line" > "$f"; else /bin/rm -f "$f"; fi
+}
+
+# 계정 N 에 남은(아직 안 끝난) 7d 초기화권의 끝 epoch. 없으면 1.
+reset_grant_ends() {
+    local f="$RESET_GRANT_DIR/account-$1" id="" ends=""
+    [[ -f "$f" ]] || return 1
+    read -r id ends < "$f" 2>/dev/null || true
+    [[ -n "$id" && "$ends" =~ ^[0-9]+$ ]] && (( ends > $(date +%s) )) || return 1
+    echo "$ends"
+}
+
+# 계정 N 의 초기화권을 지금 쓸 때인가 — 까닭을 RESET_DUE_WHY 에 남긴다.
+#  ① 7d 가 차서(포화·handicap 상한) 더 못 쓴다 — 지우면 다시 쓸 수 있을 때만(5h 가 막힌 거면 소용없다).
+#  ② 권이 RESET_GRANT_LEAD 안에 끝나고 7d 가 0 이 아니다.
+reset_grant_due() {
+    local n="$1" five="$2" seven="$3" hc="$4" ends
+    RESET_DUE_WHY=""
+    ends=$(reset_grant_ends "$n") || return 1
+    [[ "$seven" =~ ^[0-9]+$ ]] && (( seven > 0 )) || return 1
+    [[ "$hc" =~ ^[0-9]+$ ]] || hc=0
+    if { is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$hc"; } \
+       && ! is_saturated "$five" 0 && ! over_handicap_cap "$five" 0 "$hc"; then
+        RESET_DUE_WHY="7d ${seven}% 가 차서"
+        return 0
+    fi
+    if (( ends - $(date +%s) <= RESET_GRANT_LEAD )); then
+        RESET_DUE_WHY="초기화권이 $(date -r "$ends" '+%m-%d %H:%M') 에 사라져서(7d ${seven}%)"
+        return 0
+    fi
+    return 1
+}
+
+# 계정 N 의 초기화권을 쓴다($2 = 까닭). 되면 0 — 캐시의 7d 를 0 으로 고치고 기록을 남긴다.
+# 안 되면 10분은 다시 묻지 않는다(매분 tick 이 같은 요청을 되풀이하지 않게).
+claim_reset_grant() {
+    local n="$1" why="$2" f="$RESET_GRANT_DIR/account-$1" grant="" ends="" email org cred token exp rid resp result
+    local cache="$USAGE_CACHE_DIR/account-$1" before="?" tried=0 now
+    read -r grant ends < "$f" 2>/dev/null || true
+    [[ -n "$grant" ]] || return 1
+    now=$(date +%s)
+    [[ -f "$f.tried" ]] && read -r tried < "$f.tried" 2>/dev/null
+    [[ "$tried" =~ ^[0-9]+$ ]] && (( now - tried < 600 )) && return 1
+    email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
+    org=$(jq -r --arg n "$n" '.accounts[$n].organizationUuid // ""' "$SEQUENCE_FILE")
+    [[ -n "$email" && -n "$org" ]] || return 1
+    echo "$now" > "$f.tried"
+    if [[ "$n" == "$(pool_current_account "${POOL:-default}" 2>/dev/null || true)" ]]; then
+        cred=$(read_live_credential)
+    else
+        cred=$(read_account_credentials "$n" "$email")
+        exp=$(jq -r '.claudeAiOauth.expiresAt // 0' <<<"$cred" 2>/dev/null || echo 0)
+        if ! [[ "$exp" =~ ^[0-9]+$ ]] || (( exp / 1000 <= now + 60 )); then
+            # 쉬던 계정은 access token 이 끝나 있다 — --refresh 처럼 Claude Code 에 갱신을 맡긴다.
+            ( cmd_refresh "$n" ) >/dev/null 2>&1 || true
+            cred=$(read_account_credentials "$n" "$email")
+        fi
+    fi
+    token=$(jq -r '.claudeAiOauth.accessToken // ""' <<<"$cred" 2>/dev/null)
+    [[ -n "$token" ]] || return 1
+    [[ -f "$cache" ]] && before=$(/usr/bin/awk '{print $2}' "$cache" 2>/dev/null)
+    rid=$(uuidgen | tr -d - | tr '[:upper:]' '[:lower:]')
+    # 토큰은 ps 에 안 보이게 -K - 로 넘긴다.
+    resp=$(printf 'header = "Authorization: Bearer %s"\nurl = "%s"\n' "$token" \
+            "https://api.anthropic.com/api/organizations/$org/reset_rate_limits" \
+        | curl -sS -m 30 -K - -X POST -H "anthropic-beta: $USAGE_API_BETA" -H "Content-Type: application/json" \
+            -H "User-Agent: $USAGE_API_UA" -H "x-app: cli" \
+            --data "$(jq -cn --arg g "$grant" --arg r "$rid" '{program: "cedar_ember", grant_id: $g, request_id: $r}')" \
+            2>/dev/null) || resp=""
+    result=$(jq -r '.result // empty' <<<"$resp" 2>/dev/null || true)
+    if [[ "$result" == "reset" ]]; then
+        /bin/rm -f "$f" "$f.tried"
+        if [[ -f "$cache" ]]; then
+            /usr/bin/awk '{ $2 = 0; print }' "$cache" > "$cache.tmp" 2>/dev/null && /bin/mv "$cache.tmp" "$cache"
+        fi
+        echo "$(date '+%m-%d %H:%M') ♻️ Account-$n $email — $why 초기화권을 썼습니다: 7d ${before}% → 0%" | tee -a "$RESET_CLAIM_LOG"
+        return 0
+    fi
+    # 이미 썼거나 대상이 아니면 권을 지운다 — 다음 조회가 맞는 값으로 다시 채운다.
+    case "$result" in already_used|ineligible|unavailable) /bin/rm -f "$f" ;; esac
+    echo "$(date '+%m-%d %H:%M') ⚠️ Account-$n $email — 초기화권을 못 썼습니다(${result:-응답 없음}$(jq -r '.reason // empty | " · " + .' <<<"$resp" 2>/dev/null || true))" | tee -a "$RESET_CLAIM_LOG"
+    return 1
+}
+
+# 사용량 TSV 를 받아 쓸 때가 된 초기화권을 쓰고, 쓴 계정의 줄을 7d 0 으로 고쳐 RESET_DATA 에 돌려준다.
+# $1 = claim(정말 쓴다) | simulate(미리보기 — 쓴 셈만 친다). 전역으로 돌려주므로 파이프가 아니라
+# <<<"$data" 로 부른다(warm_cold_targets 와 같다).
+claim_due_reset_grants() {
+    local mode="$1" rows="" row num email five seven handicap adjusted status rest
+    while IFS= read -r row; do
+        [[ -n "$row" ]] || continue
+        IFS=$'\x1f' read -r num email five seven handicap adjusted status rest <<<"$row"
+        if [[ "$status" == "ok" || "$status" == "estimated" ]] \
+           && reset_grant_due "$num" "$five" "$seven" "$handicap" \
+           && { [[ "$mode" == "simulate" ]] || claim_reset_grant "$num" "$RESET_DUE_WHY"; }; then
+            row=$(/usr/bin/awk -F$'\x1f' -v OFS=$'\x1f' '{ $4 = 0; $6 = ($3 ~ /^[0-9]+$/ ? $3 : 0) + $5; print }' <<<"$row")
+        fi
+        rows+="$row"$'\n'
+    done
+    RESET_DATA="${rows%$'\n'}"
+}
+
+# 아직 알리지 않은 초기화권 기록을 찍고 알린 것으로 표시한다(--reset-claims-new, hub 가 ssh 로 부른다).
+reset_claims_new() {
+    local seen=0 total
+    [[ -f "$RESET_CLAIM_LOG" ]] || return 0
+    [[ -f "$RESET_CLAIM_LOG.sent" ]] && read -r seen < "$RESET_CLAIM_LOG.sent"
+    [[ "$seen" =~ ^[0-9]+$ ]] || seen=0
+    total=$(/usr/bin/wc -l < "$RESET_CLAIM_LOG" | tr -d ' ')
+    (( total < seen )) && seen=0
+    (( total > seen )) || return 0
+    tail -n "+$(( seen + 1 ))" "$RESET_CLAIM_LOG"
+    echo "$total" > "$RESET_CLAIM_LOG.sent"
+}
+
 fetch_account_utilization() {
     local account_num="$1"
     local email="$2"
@@ -1219,7 +1363,8 @@ fetch_account_utilization() {
         -H "Authorization: Bearer $access_token" \
         -H "anthropic-beta: $USAGE_API_BETA" \
         -H "User-Agent: $USAGE_API_UA" \
-        "$USAGE_API_URL" 2>/dev/null) || {
+        -H "x-app: cli" \
+        "$USAGE_API_URL?cedar_ember=1" 2>/dev/null) || {
         /bin/rm -f "$body_file" "$hdrs_file"
         echo "  [Account-$account_num $email] usage API request failed (network/timeout)" >&2
         return 1
@@ -1281,6 +1426,7 @@ fetch_account_utilization() {
     # 없는 계정/플랜이면 -1 (미지원)로 두어 0%(=여유 만땅)와 구분한다.
     fable=$(echo "$response" | jq -r '[.limits[]? | select(.scope.model.display_name == "Fable") | .percent] | if length > 0 then (.[0] | floor) else -1 end')
     [[ "$fable" =~ ^-?[0-9]+$ ]] || fable=-1
+    save_reset_grant "$account_num" "$response"
 
     local result="$five $seven $five_reset $seven_reset $extra_enabled $extra_util $fable"
     # Always write cache on success — even when the caller didn't request
@@ -1632,9 +1778,9 @@ format_remaining() {
 usage_table_row() {
     local with_five="$1"; shift
     if (( with_five )); then
-        printf '%-3s %-2s %-32s %5s %7s %5s %7s %8s %9s %9s %4s %7s\n' "$@"
+        printf '%-3s %-2s %-32s %5s %7s %5s %7s %8s %9s %9s %4s %7s %12s\n' "$@"
     else
-        printf '%-3s %-2s %-32s %5s %7s %8s %9s %9s %4s %7s\n' "$1" "$2" "$3" "${@:6}"
+        printf '%-3s %-2s %-32s %5s %7s %8s %9s %9s %4s %7s %12s\n' "$1" "$2" "$3" "${@:6}"
     fi
 }
 
@@ -1651,10 +1797,11 @@ render_usage_table() {
         [[ "$status" == "ok" || "$status" == "estimated" ]] && [[ -n "$five" && "$five" != "-" ]] && with_five=1
     done
     usage_table_row "$with_five" \
-        "" "#" "Email" "5h%" "5h-rst" "7d%" "7d-rst" "Fable" "Handicap" "Adjusted" "Ext" "Login"
+        "" "#" "Email" "5h%" "5h-rst" "7d%" "7d-rst" "Fable" "Handicap" "Adjusted" "Ext" "Login" "Reset"
     # Login 칸: 로그인(refresh token) 만료까지 남은 시간 — 로그인 28일 뒤로 고정, 써도 늘지 않는다.
     # 만료 전에 죽은 로그인(refresh_revoked)은 「revoked」.
-    local login_disp login_s now
+    # Reset 칸: 7d 를 지우는 초기화권이 남았으면 그 권이 끝나는 때(reset_grant_ends).
+    local login_disp login_s now reset_disp reset_s
     now=$(date +%s)
     for row in ${rows[@]+"${rows[@]}"}; do
         IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem has_extra extra_util fable fable_hc <<<"$row"
@@ -1667,6 +1814,8 @@ render_usage_table() {
         elif [[ "$login_s" =~ ^[0-9]+$ ]] && (( login_s > 0 )); then
             if (( login_s <= now )); then login_disp="expired"; else login_disp=$(format_back_in $(( login_s - now ))); fi
         fi
+        reset_disp="-"
+        reset_s=$(reset_grant_ends "$num") && reset_disp="~$(date -r "$reset_s" '+%m-%d %H:%M')"
         # Fable 컬럼: -1(또는 비어있음)은 이 계정/플랜에 Fable 한도가 없다는 뜻.
         # Fable handicap 이 걸려 있으면 "53+100" 처럼 붙여 보여준다.
         # 왜 안 뽑히는지 표에서 바로 보이게 하기 위함.
@@ -1696,7 +1845,7 @@ render_usage_table() {
                 "$prefix" "$num" "$email" \
                 "$five" "$(format_remaining "$five_rem")" \
                 "$seven" "$(format_remaining "$seven_rem")" \
-                "$fable_disp" "$handicap" "$adjusted" "$ext_disp" "$login_disp"
+                "$fable_disp" "$handicap" "$adjusted" "$ext_disp" "$login_disp" "$reset_disp"
         elif [[ "$status" == "estimated" ]]; then
             # "?" suffix marks values as cached estimates. Reset-time columns
             # interpolate naturally because cached reset epochs are absolute.
@@ -1704,11 +1853,11 @@ render_usage_table() {
                 "$prefix" "$num" "$email" \
                 "$([[ "$five" == "-" ]] && echo "-" || echo "${five}?")" "$(format_remaining "$five_rem")" \
                 "${seven}?" "$(format_remaining "$seven_rem")" \
-                "$fable_disp" "$handicap" "${adjusted}?" "$ext_disp" "$login_disp"
+                "$fable_disp" "$handicap" "${adjusted}?" "$ext_disp" "$login_disp" "$reset_disp"
         else
             usage_table_row "$with_five" \
                 "$prefix" "$num" "$email" "-" "-" "-" "-" "-" "$handicap" \
-                "$([[ "$status" == "nobackup" ]] && echo "no-backup" || echo "N/A")" "$ext_disp" "$login_disp"
+                "$([[ "$status" == "nobackup" ]] && echo "no-backup" || echo "N/A")" "$ext_disp" "$login_disp" "$reset_disp"
         fi
     done
 }
@@ -1769,6 +1918,8 @@ pick_from_usage_data() {
     # Fable 우선 선택용 수집기. healthy tier 안에서 "Fable 여유 있는 계정" 을
     # 별도로 모아, 있으면 그쪽을 먼저 쓴다. 전부 소진(100%)되면 기존 로직대로.
     local fable_num="" fable_score="" fable_rem=""
+    # 초기화권이 남은 계정(reset-grant). 차면 초기화하고 계속 쓰므로 먼저 채운다.
+    local grant_num="" grant_ends="" grant_cur="" grant_seven="" g_ends g_cur g_seven
     while IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem has_extra extra_util fable fable_hc; do
         [[ -z "$num" ]] && continue
         # 유효 Fable = 실제 사용률 + 계정별 Fable handicap.
@@ -1904,6 +2055,20 @@ pick_from_usage_data() {
                     edf_num="$num"; edf_rem="$seven_rem_norm"; edf_score="$adjusted"
                 fi
             fi
+            # 초기화권이 남은 계정을 먼저 채운다 — 차면 옮기지 않고 초기화하고 계속 쓴다
+            # (claim_due_reset_grants). 권이 먼저 끝나는 쪽부터, 같으면 지금 계정(오가지 않게),
+            # 그다음 7d 가 높은 쪽(먼저 차서 먼저 쓴다).
+            if g_ends=$(reset_grant_ends "$num"); then
+                g_cur=0; g_seven=0
+                [[ "$num" == "$current_num" ]] && g_cur=1
+                [[ "$seven" =~ ^[0-9]+$ ]] && g_seven=$seven
+                why_acct "$num" "reset-grant 후보: 초기화권 ~$(date -r "$g_ends" '+%m-%d %H:%M'), 7d ${seven}%"
+                if [[ -z "$grant_num" ]] || (( g_ends < grant_ends )) \
+                   || (( g_ends == grant_ends && g_cur > grant_cur )) \
+                   || (( g_ends == grant_ends && g_cur == grant_cur && g_seven > grant_seven )); then
+                    grant_num="$num"; grant_ends="$g_ends"; grant_cur="$g_cur"; grant_seven="$g_seven"
+                fi
+            fi
             # 리셋이 임박한데 여유가 남은 계정. 가장 임박한 것부터,
             # 동률이면 adjusted 낮은 쪽.
             if is_expiring_candidate "$seven" "$seven_rem"; then
@@ -1980,6 +2145,9 @@ pick_from_usage_data() {
     elif [[ -n "$fable_num" ]]; then
         why "→ 선택: Account-$fable_num (tier=fable-first — Fable 유효 ${fable_score})"
         echo "$fable_num"
+    elif [[ -n "$grant_num" ]]; then
+        why "→ 선택: Account-$grant_num (tier=reset-grant — 초기화권 ~$(date -r "$grant_ends" '+%m-%d %H:%M') 이 남아 먼저 채운다)"
+        echo "$grant_num"
     elif [[ -n "$cold_num" ]]; then
         why "→ 선택: Account-$cold_num (tier=cold — 5h 클럭 시작)"
         # ── 여기부터 Fable 소진/미지원 그룹 ───────────────────────────
@@ -2457,9 +2625,11 @@ cmd_tick() {
     # 다른 맥은 hub 가 ssh 로 부른다 — 봇·설정·tick 이 없어도 된다.
     if tg_is_hub; then
         if (( 10#$(date +%M) == $(sweep_minute) )); then relogin_tg_scan || true; fi
-        # 40초 기다린다 — tick(매분) 안에서 답장을 거의 바로 받게(20초일 땐 결과가 최대 40초 늦어
+        reset_claims_forward "$(tg_name)" || true
+        # 35초 기다린다 — tick(매분) 안에서 답장을 거의 바로 받게(20초일 땐 결과가 최대 40초 늦어
         # 「응답이 없다」로 보였다, 2026-11-30). tick 이 60초를 넘기면 launchd 가 한 번 건너뛴다.
-        relogin_tg_poll 40 || true
+        # curl 이 40초에 끊으므로(tg_api) 그보다 짧게 — 같으면 답장 없는 분마다 「timed out」이 찍힌다.
+        relogin_tg_poll 35 || true
     fi
 }
 
@@ -2517,6 +2687,11 @@ cmd_tick_pool() {
             elif over_handicap_cap "$five" "$seven" "$hc"; then
                 reason="Handicap cap: Account-$current at 5h=${five}% 7d=${seven}% + handicap ${hc} >= 100"
             fi
+            # 초기화권이 남았으면 옮기지 않고 쓴다 — 7d 가 지워져 이 계정을 계속 쓴다.
+            if [[ -n "$reason" ]] && reset_grant_due "$current" "$five" "$seven" "$hc" \
+               && claim_reset_grant "$current" "$RESET_DUE_WHY"; then
+                return 0
+            fi
             if [[ -n "$reason" ]] && ! emergency_on_hold "$current"; then
                 echo "[$(date '+%Y-%m-%d %H:%M:%S')] $reason — switching now."
                 CCSWITCH_HYSTERESIS_DELTA=0 cmd_switch_lowest
@@ -2527,6 +2702,25 @@ cmd_tick_pool() {
             fi
         fi
     fi
+
+    # 초기화권: 캐시만 보고(조회 없이) 쓸 때가 된 권을 쓴다 — 쉬는 계정이 찼거나 권이 곧 끝난다.
+    # 7d 가 이미 리셋된 캐시(옛 사용량)는 보지 않는다 — 0 인 계정에 권을 버리게 된다.
+    local gf gn gcache gfive gseven gseven_reset ghc
+    for gf in "$RESET_GRANT_DIR"/account-*; do
+        [[ -f "$gf" ]] || continue
+        gn="${gf##*/account-}"
+        [[ "$gn" =~ ^[0-9]+$ ]] || continue
+        [[ "$gn" == "$current" ]] || pool_eligible "$gn" || continue
+        gcache="$USAGE_CACHE_DIR/account-$gn"
+        [[ -f "$gcache" ]] || continue
+        gfive="" gseven="" gseven_reset=""
+        read -r gfive gseven _ gseven_reset _ < "$gcache" 2>/dev/null || true
+        [[ "$gseven_reset" =~ ^[0-9]+$ ]] && (( gseven_reset > 0 && gseven_reset <= $(date +%s) )) && continue
+        ghc=$(jq -r --arg n "$gn" '.accounts[$n].handicap // 0' "$SEQUENCE_FILE")
+        if reset_grant_due "$gn" "$gfive" "$gseven" "$ghc"; then
+            claim_reset_grant "$gn" "$RESET_DUE_WHY" || true
+        fi
+    done
 
     # 7d weekly-reset fast path: if any managed account's 7d window has
     # just rolled over (its cached reset epoch is now in the past, within
@@ -2656,6 +2850,9 @@ cmd_switch_lowest() {
 
     # 이 풀에서 고를 수 있는 계정만 picker 에 넣는다(다른 풀이 쓰는 계정·풀 밖 계정 제외).
     data=$(echo "$data" | filter_pool_rows "$current_account")
+    # 쓸 때가 된 초기화권(7d 가 찼거나 권이 곧 끝남)을 쓴다 — 쓴 계정은 7d 0 으로 보고 고른다.
+    claim_due_reset_grants claim <<<"$data"
+    data="$RESET_DATA"
     warm_cold_targets "$current_account" touch <<<"$data"
     data="$WARM_DATA"
     target=$(echo "$data" | pick_from_usage_data "$current_account")
@@ -2721,6 +2918,8 @@ cmd_switch_lowest() {
     # 5h 제한 없는 판(EDF)도 같은 이유로 우회한다 — 근거가 adjusted 가 아니라 리셋
     # 순서다. 리셋된 계정은 맨 뒤로 가므로 순서가 바뀌지 않아 세션이 오가지 않는다.
     all_no_five_hour_rows <<<"$data" && expiring_bypass=1
+    # 초기화권 계정도 우회한다 — 근거가 「권이 남았다」라 adjusted 로 잴 수 없다.
+    reset_grant_ends "$target" >/dev/null && expiring_bypass=1
     if (( cur_saturated == 0 )) && (( expiring_bypass == 0 )) \
        && [[ "$current_status" == "ok" && "$target_status_pre" == "ok" \
           && "$current_adj" =~ ^[0-9]+$ && "$target_adj" =~ ^[0-9]+$ ]]; then
@@ -2748,6 +2947,8 @@ cmd_switch_lowest() {
     target_seven_rem=$(echo "$data" | /usr/bin/awk -F$'\x1f' -v n="$target" '$1==n{print $9}')
     if [[ "$target_status" == "unavailable" ]]; then
         echo "Decision: rotating to stale Account-$target (idle ≥1h, token expired — switching so Claude Code refreshes it)."
+    elif reset_grant_ends "$target" >/dev/null && ! is_saturated "$target_five" "$target_seven"; then
+        echo "Decision: using Account-$target first — it has an unused reset grant (until $(date -r "$(reset_grant_ends "$target")" '+%m-%d %H:%M')); when it fills up, ccswitch uses the grant instead of switching away."
     elif is_cold_candidate "$target_five" "$target_five_rem" "$target_seven" "$target_status"; then
         echo "Decision: warming up cold Account-$target (5h window untouched — touching now starts the clock for a future reset)."
     elif all_no_five_hour_rows <<<"$data" && ! is_saturated "$target_five" "$target_seven"; then
@@ -2968,7 +3169,8 @@ warm_cold_targets() {
 predict_next_target() {
     local current="$1" data msg
     data=$(cat)
-    warm_cold_targets "$current" simulate <<<"$data"
+    claim_due_reset_grants simulate <<<"$data"
+    warm_cold_targets "$current" simulate <<<"$RESET_DATA"
     msg=$(predict_next_target_core "$current" <<<"$WARM_DATA")
     [[ -n "$WARM_LIST" ]] && msg+=" · cold Account ${WARM_LIST% } 는 건드리기만(전환 안 함)"
     echo "$msg"
@@ -3015,6 +3217,7 @@ predict_next_target_core() {
         local expiring_bypass_p=0
         is_expiring_candidate "$target_seven" "$target_seven_rem" && expiring_bypass_p=1
         all_no_five_hour_rows <<<"$data" && expiring_bypass_p=1
+        reset_grant_ends "$target" >/dev/null && expiring_bypass_p=1
         if (( cur_sat_p == 0 )) && (( expiring_bypass_p == 0 )) \
            && [[ "$current_status_p" == "ok" && "$target_status" == "ok" \
               && "$current_adj_p" =~ ^[0-9]+$ && "$target_adj_p" =~ ^[0-9]+$ ]]; then
@@ -3758,7 +3961,23 @@ relogin_tg_scan() {
     local m
     for m in $(tg_machines); do
         relogin_tg_send "$m" || true
+        [[ "$m" == "$(tg_name)" ]] || reset_claims_forward "$m" || true
     done
+}
+
+# hub: 그 맥이 쓴 초기화권 기록(아직 안 알린 것)을 텔레그램으로 보낸다. 자기 것은 매분, 다른 맥은 매시.
+reset_claims_forward() {
+    local name="$1" host lines line
+    host=$(relogin_tg_host "$name")
+    if [[ -z "$host" ]]; then
+        lines=$(reset_claims_new 2>/dev/null) || return 0
+    else
+        lines=$(relogin_tg_on "$host" --reset-claims-new </dev/null 2>/dev/null) || return 0
+    fi
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        tg_send "[$name] $line" >/dev/null || true
+    done <<<"$lines"
 }
 
 # hub 에서만: 텔레그램 답장을 읽어 코드를 그 맥의 기다리는 로그인에 넣는다.
@@ -4647,6 +4866,9 @@ main() {
             [[ "${1:-}" =~ ^[0-9]+$ ]] || { echo "Usage: $0 --relogin-tg <num> [맥 이름]   (hub 맥에서)"; exit 1; }
             tg_is_hub || { echo "Error: --relogin-tg 는 hub 맥(.settings.telegram.hub)에서 부른다."; exit 1; }
             relogin_tg_send "${2:-$(tg_name)}" "$1"
+            ;;
+        --reset-claims-new)
+            reset_claims_new
             ;;
         --relogin-tg-prepare)
             shift

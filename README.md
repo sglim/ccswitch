@@ -191,6 +191,7 @@ on 일 때는 `--tick` 의 7d 리셋 fast-path 도 같은 규칙을 따릅니다
 | 1 | **stale** | `status=="unavailable"` — 토큰 만료, switch 로 refresh 유도 |
 | 2 | **cold (Fable 여유)** | `5h=0` + `5h_reset` 없음 + **`7d < 90`**(`CCSWITCH_COLD_MAX_SEVEN`) **이면서 Fable 잔량 있음**(0~99%) — 5h 클럭 시작 목적 · 5h 제한이 없는 계정(Ultra — 건드린 뒤에도 5h 가 안 열린 계정, 표에 5h `-`)은 제외 |
 | 3 | **fable-first** | healthy 계정 중 **Fable 주간 한도에 여유가 남은**(0~99%) 계정. Fable 사용률이 낮은(=많이 남은) 순. Fable 은 별도 주간 한도라 남아 있으면 먼저 쓰는 게 이득 |
+| 3½ | **reset-grant** | 7d 를 지우는 **초기화권이 남은** 계정(표의 `Reset` 칸). 권이 먼저 끝나는 쪽 → 지금 계정 → 7d 가 높은 쪽. 차면 옮기지 않고 초기화하고 계속 쓴다(아래 「초기화권」) |
 | 4 | **cold (Fable 소진)** | cold 조건은 맞지만 Fable 이 100%(또는 미지원)인 계정. Fable 잔량이 tier 보다 우선하므로 여기로 밀린다 |
 | 5 | **healthy** | 두 윈도우 모두 100% 미만. handicap 유무 무관 — handicap 은 `adjusted` 점수에만 반영되고 tier 를 나누지 않음. 따라서 handicap 계정이라도 adjusted 가 최저면 이 tier 에서 선택됨 |
 | 6 | **maxed-with-extra (alt)** | 한 윈도우 100% 이지만 `hasExtraUsageEnabled` 이고 **현재 active 가 아닌** 계정 — 동등 후보 간 round-robin |
@@ -205,6 +206,17 @@ on 일 때는 `--tick` 의 7d 리셋 fast-path 도 같은 규칙을 따릅니다
 - handicap 은 **상한**으로 작동합니다 — `7d + handicap >= 100` 이 되면 후보에서 빠집니다(handicap 20 = 7d 80% 까지만).
 - 포화(7d 100%)된 계정·handicap 상한에 닿은 계정은 건너뛰고 다음으로 이른 계정을 씁니다.
 - 방금 리셋된 계정은 리셋이 가장 늦은 계정이 되므로, tick 의 「7d 리셋 즉시 전환」도 이 판에서는 발동하지 않습니다(지금 계정이 포화면 예전처럼 옮깁니다).
+
+### 초기화권 — 남은 계정을 먼저 채우고, 차면 초기화
+
+Claude Code 계정에는 가끔 **한도 초기화권**이 들어온다(예: 「One full limit reset (November 2026)」 — 한 번 쓰면 7d 사용량을 0 으로 지운다. 자연 리셋 시각은 그대로, 정해진 날까지만 쓸 수 있다). Claude Code 는 한도 벽에 닿았을 때 「초기화할까요」 하고 묻는데, ccswitch 는 99% 에서 미리 다른 계정으로 옮기므로 그 물음이 뜨지 않는다. 그래서 ccswitch 가 직접 쓴다.
+
+- 사용량 조회 때 같이 받는다(`/api/oauth/usage?cedar_ember=1`). 표의 `Reset` 칸이 남은 권이 끝나는 때다(`-` = 없음).
+- 권이 남은 계정을 먼저 쓴다(tier **reset-grant**, hysteresis 우회).
+- 그 계정이 7d 포화(99%)나 handicap 상한에 닿으면 **옮기지 않고 초기화**하고 계속 쓴다. 5h 가 막힌 거면(7d 를 지워도 못 쓰면) 쓰지 않고 평소처럼 옮긴다.
+- 권이 끝나기 30분 전에는 7d 가 조금이라도 있으면 쓴다(`RESET_GRANT_LEAD`) — 버리느니 쓴다. 쉬는 계정이 찬 경우도 매분 캐시로 보고 쓴다.
+- 쓴 기록은 `~/.claude-switch-backup/reset-claims.log`. 텔레그램 hub 가 있으면 알린다(자기 맥은 매분, 다른 맥은 매시).
+- 다루는 것은 7d 를 지우는 권뿐이다. Fable 권(Fable 몫만 지움)은 쓰지 않는다.
 
 ### Tie-break
 
