@@ -2614,6 +2614,104 @@ sweep_minute() {
     echo $(( 10#$m % 60 ))
 }
 
+# ── 한도 창 풀기(unstick) ──────────────────────────────────────────────────────
+# 계정을 옮겨도, 이미 한도 벽에 닿은 Claude Code 칸은 「Stop and wait / Wait here /
+# Switch to usage credits」 고르기 창에서 누가 누를 때까지 멈춰 있다(2026-12-11 m6: 세션 7개).
+# 켠 맥(touch $BACKUP_DIR/unstick-on)에서는 tick 이 매분 tmux 칸을 보고, 그 창이 맨 아래에
+# 떠 있으면 1번(Stop)만 눌러 닫고, 입력창이 비어 있으면 「이어 가기」 한 줄을 넣는다.
+# 🔴 3번(usage credits, 돈이 듦)은 절대 고르지 않는다 — 누르기 직전에 1번 줄이 「Stop and wait」
+#    인지 다시 보고 아니면 손대지 않는다.
+# 같은 칸이 UNSTICK_REPEAT_SECONDS 안에 또 막히면, 사용량 API 는 아직 여유라고 해도 지금 계정이
+# 실제로 막힌 것으로 보고 그 계정의 사용률 이상인 계정을 빼고 다시 고른다(기본 풀만 — 칸이 어느
+# 풀인지 모른다).
+readonly UNSTICK_FLAG="$BACKUP_DIR/unstick-on"
+readonly UNSTICK_STATE="$BACKUP_DIR/unstick-state"
+readonly UNSTICK_REPEAT_SECONDS=300
+readonly UNSTICK_NUDGE='[ccswitch 자동] 한도 창이 떠서 쓸 수 있는 계정으로 옮기고 1번(Stop)으로 닫았습니다. 한도는 신경 쓰지 말고 멈춘 일을 이어 가 주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한 서브에이전트가 있으면 다시 걸어 주십시오.'
+
+unstick_tmux() {
+    local t
+    for t in "$(command -v tmux 2>/dev/null || true)" "/etc/profiles/per-user/$USER/bin/tmux" \
+        /run/current-system/sw/bin/tmux /opt/homebrew/bin/tmux /usr/local/bin/tmux; do
+        [[ -n "$t" && -x "$t" ]] && { echo "$t"; return 0; }
+    done
+    return 1
+}
+
+# 칸 화면(보이는 부분)의 맨 아래가 한도 고르기 창인가 — 스크롤에 남은 옛 글은 치지 않는다.
+unstick_is_dialog() {
+    local tail_lines
+    tail_lines=$(printf '%s\n' "$1" | /usr/bin/grep -v '^[[:space:]]*$' | tail -8)
+    /usr/bin/grep -q 'Enter to confirm' <<<"$(tail -1 <<<"$tail_lines")" || return 1
+    /usr/bin/grep -qE '^[[:space:]]*(❯[[:space:]]*)?1\. Stop and wait for limit to reset' <<<"$tail_lines" || return 1
+    /usr/bin/grep -q 'usage credits' <<<"$tail_lines"
+}
+
+# 입력창에 쓰던 글이 있나(흐린 추천 문구는 빼고 본다 — claude-restart 와 같은 방식).
+unstick_has_draft() {
+    local tm="$1" pane="$2" draft
+    draft=$("$tm" capture-pane -p -e -t "$pane" 2>/dev/null | { /usr/bin/grep '❯' || true; } | tail -1 \
+        | /usr/bin/perl -CS -Mutf8 -pe 's/\e\[2m.*?(?:\e\[(?:0|22)m|$)//g; s/\e\[[0-9;]*m//g; s/^.*?❯[\s\x{a0}]*//; s/[\s\x{a0}]+$//')
+    [[ -n "$draft" ]]
+}
+
+cmd_unstick() {
+    local tm panes p screen title now hits="" forced=0
+    tm=$(unstick_tmux) || return 0
+    panes=$("$tm" list-panes -a -F '#{pane_id}' 2>/dev/null) || return 0
+    now=$(date +%s)
+    for p in $panes; do
+        screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
+        unstick_is_dialog "$screen" && hits+="$p "
+    done
+    [[ -n "$hits" ]] || return 0
+
+    # 같은 칸이 방금 풀었는데 또 막혔으면 지금 계정이 실제로 막힌 것 — 그 계정 사용률 이상을 빼고 다시 고른다.
+    touch "$UNSTICK_STATE"
+    for p in $hits; do
+        local last
+        last=$(/usr/bin/awk -v p="$p" '$1==p{print $2}' "$UNSTICK_STATE" | tail -1)
+        if [[ "$last" =~ ^[0-9]+$ ]] && (( now - last < UNSTICK_REPEAT_SECONDS )) && (( forced == 0 )); then
+            local cur cache c5 c7
+            cur=$(POOL=default identify_current_account 2>/dev/null || true)
+            cache="$USAGE_CACHE_DIR/account-$cur"
+            c5=0 c7=0
+            [[ -n "$cur" && -f "$cache" ]] && { read -r c5 c7 _ < "$cache" || true; }
+            [[ "$c5" =~ ^[0-9]+$ ]] || c5=0
+            [[ "$c7" =~ ^[0-9]+$ ]] || c7=0
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p blocked again within ${UNSTICK_REPEAT_SECONDS}s — treating Account-$cur (5h ${c5}% / 7d ${c7}%) as blocked and re-picking."
+            CCSWITCH_EMERGENCY_FIVE=$(( c5 > 0 ? c5 : 100 )) CCSWITCH_EMERGENCY_SEVEN=$(( c7 > 0 ? c7 : 100 )) \
+                CCSWITCH_HYSTERESIS_DELTA=0 POOL=default "$BASH" "$(cron_script_path)" --switch-lowest 2>&1 \
+                | /usr/bin/grep -E '^(Decision|Switched|Note)' || true
+            forced=1
+        fi
+    done
+
+    for p in $hits; do
+        screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
+        unstick_is_dialog "$screen" || continue   # 그새 누가 닫았다
+        title=$("$tm" display -p -t "$p" '#{pane_title}' 2>/dev/null | sed 's/^[^[:alnum:]]* //')
+        "$tm" send-keys -t "$p" 1
+        sleep 2
+        screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
+        if unstick_is_dialog "$screen"; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) dialog still open after pressing 1 — leaving it."
+            continue
+        fi
+        echo "$p $now" >> "$UNSTICK_STATE"
+        if unstick_has_draft "$tm" "$p"; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop); input has a draft, so no nudge."
+        else
+            "$tm" send-keys -t "$p" -l "$UNSTICK_NUDGE"
+            "$tm" send-keys -t "$p" Enter
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop) and nudged it to continue."
+        fi
+    done
+    # 상태 파일은 최근 것만 둔다.
+    /usr/bin/awk -v now="$now" -v keep="$UNSTICK_REPEAT_SECONDS" 'now-$2 < keep*4' "$UNSTICK_STATE" > "$UNSTICK_STATE.tmp" 2>/dev/null \
+        && mv "$UNSTICK_STATE.tmp" "$UNSTICK_STATE"
+}
+
 # 모든 풀을 차례로 한 번씩 tick 한다(풀마다 서브셸 — POOL 과 exit 이 서로 새지 않게).
 cmd_tick() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
@@ -2621,6 +2719,8 @@ cmd_tick() {
     for p in $(pool_names); do
         ( POOL="$p"; cmd_tick_pool ) || true
     done
+    # 풀이 옮긴 뒤에 한도 창에 멈춘 칸을 푼다(켠 맥만).
+    [[ -f "$UNSTICK_FLAG" ]] && { ( cmd_unstick ) || true; }
     # 텔레그램 다시 로그인(hub 맥만): 정기 분에 모든 맥의 만료 임박 로그인 링크를 보내고, 매분 답장을 읽는다.
     # 다른 맥은 hub 가 ssh 로 부른다 — 봇·설정·tick 이 없어도 된다.
     if tg_is_hub; then
@@ -4822,6 +4922,7 @@ show_usage() {
     echo "  --switch-to <num|email|\"email (org)\">       Switch to specific account"
     echo "  --switch-lowest                            Switch to the account with lowest adjusted utilization"
     echo "  --tick                                     LaunchAgent tick: emergency switch if active account is 100%, else hourly switch (per-machine minute)"
+    echo "  --unstick                                  Close Claude Code limit dialogs in tmux panes (Stop only) and nudge them; tick does this every minute when \$BACKUP_DIR/unstick-on exists"
     echo "  --show-usage                               Print per-account 5h/7d utilization + handicap table"
     echo "  --set-handicap <num> <percent>             Set per-account handicap (0-100); higher = picked less often"
     echo "  --why <command>                            Print picker reasoning to stderr (no API/LLM; e.g. --why --show-usage)"
@@ -4910,6 +5011,9 @@ main() {
             ;;
         --tick)
             cmd_tick
+            ;;
+        --unstick)
+            cmd_unstick
             ;;
         --show-usage)
             cmd_show_usage
