@@ -2671,7 +2671,31 @@ cmd_tick_pool() {
     # Emergency saturation check: current account only (1 API call).
     if [[ -n "$current" ]]; then
         email=$(jq -r --arg n "$current" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
-        if [[ -n "$email" ]] && util=$(fetch_account_utilization "$current" "$email" 2>/dev/null); then
+        # 지금 계정의 토큰은 Claude Code 가 live 저장소에서 갱신하고, 이 조회가 읽는 백업 칸은
+        # 옛 토큰으로 남는다. 그 토큰이 만료되면 조회가 매분 조용히 실패해 포화를 못 본다
+        # (2026-12-11 m6: 11:38 에 access 가 몇 분 남은 7번으로 옮긴 뒤 11:43~12:37 동안 못 봐서
+        # 12:23 부터 세션 7개가 주간 한도 창에 멈췄고, 12:37 정기 sweep 의 sync 에서야 옮겼다).
+        # 실패하면(429 가 아닐 때) live 를 백업 칸에 옮기고 한 번 더 묻는다.
+        local util_rc=0
+        if [[ -n "$email" ]]; then
+            util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
+            if (( util_rc == 1 )); then
+                ( backup_live_credentials ) >/dev/null 2>&1 || true
+                util_rc=0
+                util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
+            fi
+            # 그래도 못 보면 10분에 한 줄 남긴다 — 조용히 눈이 멀어 있지 않게.
+            if (( util_rc != 0 )); then
+                local blind_file="$BACKUP_DIR/emergency-blind-${POOL:-default}" blind_at=0
+                [[ -f "$blind_file" ]] && { read -r blind_at < "$blind_file" || true; }
+                [[ "$blind_at" =~ ^[0-9]+$ ]] || blind_at=0
+                if (( $(date +%s) - blind_at >= 600 )); then
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Emergency check blind: usage fetch for current Account-$current failed (rc=$util_rc) — saturation will only be caught by the hourly sweep."
+                    date +%s > "$blind_file"
+                fi
+            fi
+        fi
+        if [[ -n "$email" ]] && (( util_rc == 0 )); then
             five=$(echo "$util" | awk '{print $1}')
             seven=$(echo "$util" | awk '{print $2}')
             [[ "$five" =~ ^[0-9]+$ ]] || five=0
