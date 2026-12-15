@@ -18,6 +18,11 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH:-/usr/bin:/bin:/usr/sbin:/s
 export USER="${USER:-$(id -un 2>/dev/null)}"
 export LOGNAME="${LOGNAME:-$USER}"
 
+# Windows(Git Bash) 의 jq 는 줄 끝에 CR 을 붙여 숫자 검사·read 가 깨진다. -b 로 끈다.
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) jq() { command jq -b "$@"; } ;; esac
+# 작업 스케줄러로 뜬 Git Bash 에는 shasum(perl)이 PATH 에 없다. 인자(-a 256)는 무시하고 sha256sum 으로.
+command -v shasum >/dev/null 2>&1 || shasum() { sha256sum; }
+
 # Configuration
 readonly BACKUP_DIR="$HOME/.claude-switch-backup"
 readonly SEQUENCE_FILE="$BACKUP_DIR/sequence.json"
@@ -297,10 +302,17 @@ is_running_in_container() {
     return 1
 }
 
+# epoch 초 → 날짜 문자열. macOS(BSD) 는 date -r, GNU(리눅스·Git Bash) 는 date -d @.
+fmt_epoch() {
+    if [[ "$(uname -s)" == Darwin ]]; then date -r "$1" "$2"; else date -d "@$1" "$2"; fi
+}
+
 # Platform detection
 detect_platform() {
     case "$(uname -s)" in
         Darwin) echo "macos" ;;
+        # Windows Git Bash — Claude Code 가 ~/.claude/.credentials.json 을 쓰므로 linux 경로를 탄다
+        MINGW*|MSYS*|CYGWIN*) echo "linux" ;;
         Linux) 
             if [[ -n "${WSL_DISTRO_NAME:-}" ]]; then
                 echo "wsl"
@@ -398,7 +410,7 @@ notify_login_expiry() {
     [[ "$refresh_ms" =~ ^[0-9]+$ ]] && (( refresh_ms > 0 )) || return 0
     left=$(( refresh_ms / 1000 - $(date +%s) ))
     (( left <= RELOGIN_WARN_HOURS * 3600 )) || return 0
-    when=$(date -r "$(( refresh_ms / 1000 ))" '+%m-%d %H:%M' 2>/dev/null || echo "?")
+    when=$(fmt_epoch "$(( refresh_ms / 1000 ))" '+%m-%d %H:%M' 2>/dev/null || echo "?")
     if (( left > 0 )); then
         if (( current )); then
             echo "  [Account-$num $email] login expires $when (in $(format_back_in "$left")) — /login in a session ahead (using it does not extend)" >&2
@@ -1205,7 +1217,7 @@ reset_grant_due() {
         return 0
     fi
     if (( ends - $(date +%s) <= RESET_GRANT_LEAD )); then
-        RESET_DUE_WHY="초기화권이 $(date -r "$ends" '+%m-%d %H:%M') 에 사라져서(7d ${seven}%)"
+        RESET_DUE_WHY="초기화권이 $(fmt_epoch "$ends" '+%m-%d %H:%M') 에 사라져서(7d ${seven}%)"
         return 0
     fi
     return 1
@@ -1347,11 +1359,11 @@ fetch_account_utilization() {
     # Fetch fresh. Capture body, headers, and HTTP status so we can detect
     # rate-limit (429) clearly and read its Retry-After header.
     local body_file hdrs_file status
-    body_file=$(/usr/bin/mktemp -t ccswitch_body) || {
+    body_file=$(/usr/bin/mktemp -t ccswitch_body.XXXXXX) || {
         echo "  [Account-$account_num $email] mktemp failed" >&2
         return 1
     }
-    hdrs_file=$(/usr/bin/mktemp -t ccswitch_hdrs) || {
+    hdrs_file=$(/usr/bin/mktemp -t ccswitch_hdrs.XXXXXX) || {
         /bin/rm -f "$body_file"
         echo "  [Account-$account_num $email] mktemp failed" >&2
         return 1
@@ -1815,7 +1827,7 @@ render_usage_table() {
             if (( login_s <= now )); then login_disp="expired"; else login_disp=$(format_back_in $(( login_s - now ))); fi
         fi
         reset_disp="-"
-        reset_s=$(reset_grant_ends "$num") && reset_disp="~$(date -r "$reset_s" '+%m-%d %H:%M')"
+        reset_s=$(reset_grant_ends "$num") && reset_disp="~$(fmt_epoch "$reset_s" '+%m-%d %H:%M')"
         # Fable 컬럼: -1(또는 비어있음)은 이 계정/플랜에 Fable 한도가 없다는 뜻.
         # Fable handicap 이 걸려 있으면 "53+100" 처럼 붙여 보여준다.
         # 왜 안 뽑히는지 표에서 바로 보이게 하기 위함.
@@ -2062,7 +2074,7 @@ pick_from_usage_data() {
                 g_cur=0; g_seven=0
                 [[ "$num" == "$current_num" ]] && g_cur=1
                 [[ "$seven" =~ ^[0-9]+$ ]] && g_seven=$seven
-                why_acct "$num" "reset-grant 후보: 초기화권 ~$(date -r "$g_ends" '+%m-%d %H:%M'), 7d ${seven}%"
+                why_acct "$num" "reset-grant 후보: 초기화권 ~$(fmt_epoch "$g_ends" '+%m-%d %H:%M'), 7d ${seven}%"
                 if [[ -z "$grant_num" ]] || (( g_ends < grant_ends )) \
                    || (( g_ends == grant_ends && g_cur > grant_cur )) \
                    || (( g_ends == grant_ends && g_cur == grant_cur && g_seven > grant_seven )); then
@@ -2146,7 +2158,7 @@ pick_from_usage_data() {
         why "→ 선택: Account-$fable_num (tier=fable-first — Fable 유효 ${fable_score})"
         echo "$fable_num"
     elif [[ -n "$grant_num" ]]; then
-        why "→ 선택: Account-$grant_num (tier=reset-grant — 초기화권 ~$(date -r "$grant_ends" '+%m-%d %H:%M') 이 남아 먼저 채운다)"
+        why "→ 선택: Account-$grant_num (tier=reset-grant — 초기화권 ~$(fmt_epoch "$grant_ends" '+%m-%d %H:%M') 이 남아 먼저 채운다)"
         echo "$grant_num"
     elif [[ -n "$cold_num" ]]; then
         why "→ 선택: Account-$cold_num (tier=cold — 5h 클럭 시작)"
@@ -2717,6 +2729,11 @@ cmd_tick() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
     local p
     for p in $(pool_names); do
+        # Windows: 지금 계정 토큰을 매분 백업 칸에 옮긴다. 정기 sweep(한 시간)에서만 하면 그 사이
+        # Claude Code 가 회전한 refresh token 이 /login 등으로 live 에서 사라질 때 백업 칸에는 이미
+        # 무효가 된 옛 토큰만 남는다(2026-12-03: 1·2번이 만료일 전에 「could not be refreshed」).
+        # 주인 확인(creds_owner)은 토큰 해시로 캐시돼 토큰이 바뀔 때만 API 를 부른다.
+        if is_windows; then ( POOL="$p"; cmd_sync_current ) >/dev/null 2>&1 || true; fi
         ( POOL="$p"; cmd_tick_pool ) || true
     done
     # 풀이 옮긴 뒤에 한도 창에 멈춘 칸을 푼다(켠 맥만).
@@ -2730,6 +2747,17 @@ cmd_tick() {
         # 「응답이 없다」로 보였다, 2026-11-30). tick 이 60초를 넘기면 launchd 가 한 번 건너뛴다.
         # curl 이 40초에 끊으므로(tg_api) 그보다 짧게 — 같으면 답장 없는 분마다 「timed out」이 찍힌다.
         relogin_tg_poll 35 || true
+    fi
+    # Windows: 쉬는 계정의 만료된 토큰을 30분마다 갱신한다(맥에서 따로 돌리는 --refresh 와 같은 일).
+    # 별도 예약 작업이 아니라 tick 안에서 부른다 — 작업 스케줄러가 tick 을 겹쳐 돌리지 않으므로
+    # 갱신(토큰 회전)과 전환이 같은 계정을 동시에 건드리지 않는다. sweep 분에서 15분 비켜 돈다.
+    if is_windows && (( ( 10#$(date +%M) - $(sweep_minute) + 75 ) % 30 == 0 )); then
+        local out
+        out=$( ( cmd_refresh ) 2>&1 ) || true
+        if [[ "$out" == *"✅"* || "$out" == *"❌"* ]]; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] --refresh:"
+            echo "$out" | grep -E "✅|❌"
+        fi
     fi
 }
 
@@ -3072,7 +3100,7 @@ cmd_switch_lowest() {
     if [[ "$target_status" == "unavailable" ]]; then
         echo "Decision: rotating to stale Account-$target (idle ≥1h, token expired — switching so Claude Code refreshes it)."
     elif reset_grant_ends "$target" >/dev/null && ! is_saturated "$target_five" "$target_seven"; then
-        echo "Decision: using Account-$target first — it has an unused reset grant (until $(date -r "$(reset_grant_ends "$target")" '+%m-%d %H:%M')); when it fills up, ccswitch uses the grant instead of switching away."
+        echo "Decision: using Account-$target first — it has an unused reset grant (until $(fmt_epoch "$(reset_grant_ends "$target")" '+%m-%d %H:%M')); when it fills up, ccswitch uses the grant instead of switching away."
     elif is_cold_candidate "$target_five" "$target_five_rem" "$target_seven" "$target_status"; then
         echo "Decision: warming up cold Account-$target (5h window untouched — touching now starts the clock for a future reset)."
     elif all_no_five_hour_rows <<<"$data" && ! is_saturated "$target_five" "$target_seven"; then
@@ -3467,7 +3495,19 @@ perform_switch() {
         echo "  → Log in to that account in Claude Code, then run: $0 --add-account"
         exit 1
     fi
-    
+
+    # access token 이 만료된 계정은 옮기기 전에 먼저 갱신해 본다. 갱신이 안 되는(폐기된) 토큰을
+    # 맥 동작은 바꾸지 않는다(먼저 갱신하면 쉬는 계정의 5h 창이 시작된다) — Windows 만.
+    # 맥은 Windows 만큼 토큰이 자주 폐기되지 않고 폐기 토큰은 후보에서 빠지므로(refresh_revoked) Windows 만 한다.
+    if is_windows && (( $(creds_expires_at "$target_creds") <= ( $(date +%s) + 60 ) * 1000 )); then
+        ( cmd_refresh "$target_account" ) >&2 || true
+        target_creds=$(read_account_credentials "$target_account" "$target_email")
+        if (( $(creds_expires_at "$target_creds") <= ( $(date +%s) + 60 ) * 1000 )); then
+            echo "Error: Account-$target_account ($target_email) 토큰을 갱신하지 못해 전환하지 않는다 — $0 --relogin $target_account"
+            exit 1
+        fi
+    fi
+
     # Step 3: Activate target account
     write_credentials "$target_creds"
     
@@ -3656,7 +3696,7 @@ cmd_refresh() {
         owner=$(creds_owner "$new")
         if (( new_exp > old_exp )) && [[ "$owner" == "$uuid"$'\t'"$org" ]]; then
             write_account_credentials "$n" "$email" "$new"
-            echo "  Account-$n  ✅ 갱신 ($email, 만료 $(date -r $((new_exp / 1000)) '+%m-%d %H:%M'))"
+            echo "  Account-$n  ✅ 갱신 ($email, 만료 $(fmt_epoch $((new_exp / 1000)) '+%m-%d %H:%M'))"
             ok=$((ok+1))
         elif [[ "${CCSWITCH_REFRESH_TOUCH:-0}" == 1 ]] && (( rc == 0 )) && (( new_exp <= old_exp )); then
             # 토큰은 그대로(아직 유효해 갱신할 필요가 없었다)지만 claude 가 한 번
@@ -3741,6 +3781,59 @@ cmd_relogin() {
     relogin_store "$n" "$email" "$uuid" "$org" "$new" "$rc" || exit 1
 }
 
+# 새 계정을 지금 계정은 그대로 둔 채 추가한다(--add-login <email>). --relogin 과 같은 임시
+# CLAUDE_CONFIG_DIR 에서 로그인하고, 나온 토큰·oauthAccount 를 새 번호로 등록한다. 지금 세션에서
+# /login 으로 계정을 바꾼 뒤 --add-account 하면 그 /login 이 원래 계정의 refresh token 을 폐기해
+# 백업 칸에 죽은 토큰이 남는다(2026-11-27 Windows: 전환하자마자 모든 세션 「Login expired」).
+cmd_add_login() {
+    setup_directories
+    init_sequence_file
+    local want="${1:-}" bin D svc new rc=0 cfg email uuid org oname n label
+    [[ "$want" == *@* ]] || { echo "Usage: $0 --add-login <email>"; exit 1; }
+    bin=$(command -v claude || echo "$HOME/.local/bin/claude")
+    D=$(mktemp -d "$BACKUP_DIR/relogin.XXXXXX")
+    REFRESH_TMP="$D"
+    trap 'if [[ -n "$REFRESH_TMP" ]]; then security delete-generic-password -s "$(dir_keychain_service "$REFRESH_TMP")" -a "$USER" >/dev/null 2>&1; rm -rf "$REFRESH_TMP"; fi' EXIT
+    svc=$(dir_keychain_service "$D")
+    echo '{}' > "$D/.claude.json"
+    chmod 600 "$D/.claude.json"
+
+    echo "$want 로 로그인한다 — 브라우저에서 이 계정으로 들어가야 한다. 지금 계정·세션은 그대로다."
+    (cd "$D" && env CLAUDE_CONFIG_DIR="$D" "$bin" auth login --email "$want") || rc=$?
+    new=$(security find-generic-password -s "$svc" -a "$USER" -w 2>/dev/null || true)
+    [[ -z "$new" && -f "$D/.credentials.json" ]] && new=$(cat "$D/.credentials.json")
+    cfg=$(jq '{oauthAccount}' "$D/.claude.json" 2>/dev/null || true)
+    security delete-generic-password -s "$svc" -a "$USER" >/dev/null 2>&1 || true
+    rm -rf "$D"
+    REFRESH_TMP=""
+    trap - EXIT
+
+    IFS=$'\t' read -r email uuid org oname < <(jq -r '[.oauthAccount.emailAddress // "", .oauthAccount.accountUuid // "",
+        .oauthAccount.organizationUuid // "", .oauthAccount.organizationName // ""] | @tsv' <<<"$cfg" 2>/dev/null || printf '\t\t\t\n')
+    if [[ -z "${new//[[:space:]]/}" || -z "$email" || -z "$uuid" ]]; then
+        echo "❌ 로그인 결과를 받지 못했다 (rc=$rc)."; exit 1
+    fi
+    # 브라우저에서 다른 계정으로 들어가면 그 계정이 대신 등록된다 — 적은 메일과 다르면 저장하지 않는다.
+    if [[ "$(tr '[:upper:]' '[:lower:]' <<<"$email")" != "$(tr '[:upper:]' '[:lower:]' <<<"$want")" ]]; then
+        echo "❌ 브라우저에서 $want 가 아닌 $email 로 로그인했다 — 저장하지 않았다. 브라우저에서 계정을 바꿔 다시 한다."; exit 1
+    fi
+    if [[ "$(creds_owner "$new")" != "$uuid"$'\t'"$org" ]]; then
+        echo "❌ 받은 토큰의 주인이 $email 이 아니다 — 저장하지 않았다."; exit 1
+    fi
+    if account_exists "$email" "$org"; then
+        echo "$email 은 이미 등록된 계정이다 — 토큰만 새로 하려면 --relogin <번호>."; exit 1
+    fi
+    n=$(get_next_account_number)
+    write_account_credentials "$n" "$email" "$new"
+    write_account_config "$n" "$email" "$cfg"
+    write_json "$SEQUENCE_FILE" "$(jq --arg num "$n" --arg email "$email" --arg uuid "$uuid" --arg ou "$org" --arg on "$oname" \
+        --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+        .accounts[$num] = {email: $email, uuid: $uuid, organizationUuid: $ou, organizationName: $on, added: $now} |
+        .sequence += [$num | tonumber] | .lastUpdated = $now' "$SEQUENCE_FILE")"
+    label=$(format_org_label "$oname" "$org" "$email")
+    echo "✅ Added Account $n: $email ($label) — 지금 계정은 그대로다."
+}
+
 # 다시 로그인해 받은 토큰을 확인하고 백업 칸에 저장한다(--relogin · 텔레그램 공용).
 # 토큰 주인이 그 계정일 때만 쓰고, 받은 토큰으로 사용량도 바로 받는다. 실패면 1.
 relogin_store() {
@@ -3761,9 +3854,9 @@ relogin_store() {
     if u=$(fetch_account_utilization "$n" "$email" "$new" 2>/dev/null); then
         read -r f s fr sr _ <<<"$u"
         five_txt="5h 창 없음"
-        (( fr > 0 )) && five_txt="5h ${f}% (리셋 $(date -r "$fr" '+%H:%M'))"
+        (( fr > 0 )) && five_txt="5h ${f}% (리셋 $(fmt_epoch "$fr" '+%H:%M'))"
         seven_txt="7d ${s}%"
-        (( sr > 0 )) && seven_txt+=" (리셋 $(date -r "$sr" '+%m-%d %H:%M'))"
+        (( sr > 0 )) && seven_txt+=" (리셋 $(fmt_epoch "$sr" '+%m-%d %H:%M'))"
         echo "   사용량: $five_txt · $seven_txt"
     else
         echo "   사용량은 받지 못했다 — 다음 조회 때 채워진다."
@@ -4015,7 +4108,7 @@ cmd_relogin_tg_prepare() {
         if refresh_revoked "$cred"; then
             state="로그인이 무효가 되었습니다."
         elif (( refresh_ms > 0 )); then
-            when=$(date -r "$(( refresh_ms / 1000 ))" '+%m-%d %H:%M')
+            when=$(fmt_epoch "$(( refresh_ms / 1000 ))" '+%m-%d %H:%M')
             if (( refresh_ms / 1000 <= now )); then state="로그인이 $when 에 만료되었습니다."
             else state="로그인이 $when 에 만료됩니다."; fi
         else
@@ -4440,7 +4533,119 @@ agent_service_target() {
     echo "$(agent_domain_target)/${AGENT_LABEL}"
 }
 
+# ── Windows(Git Bash): LaunchAgent 대신 작업 스케줄러 ─────────────────────────
+# 매분 wscript 가 창 없이 Git Bash 로 wrapper(--tick)를 돌린다. 배터리에서도 돌고,
+# 앞 tick 이 아직 돌고 있으면 새 tick 은 건너뛴다(IgnoreNew).
+readonly WIN_TASK_NAME="ccswitch-tick"
+readonly WIN_AGENT_VBS="$BACKUP_DIR/agent-tick.vbs"
+
+is_windows() {
+    case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) return 0 ;; esac
+    return 1
+}
+
+# Windows: tick(매분 sync·30분 갱신·자동 전환)과 손으로 하는 전환이 겹치지 않게 하는 잠금.
+# 겹치면 갱신이 회전시킨 토큰과 전환이 live 에 넣은 토큰이 엇갈려 「Login expired」가 난다.
+# flock 이 없어 mkdir 로 잡는다. 잡은 프로세스가 죽었거나 15분이 넘은 잠금은 치운다.
+readonly WIN_LOCK_DIR="$BACKUP_DIR/win-lock"
+win_lock() {  # $1 = 기다릴 초. 잡으면 0.
+    local wait="${1:-0}" start pid age
+    start=$(date +%s)
+    while ! mkdir "$WIN_LOCK_DIR" 2>/dev/null; do
+        pid=$(cat "$WIN_LOCK_DIR/pid" 2>/dev/null || true)
+        age=$(( $(date +%s) - $(stat -c %Y "$WIN_LOCK_DIR" 2>/dev/null || date +%s) ))
+        if { [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; } || (( age > 900 )); then
+            rm -rf "$WIN_LOCK_DIR"
+            continue
+        fi
+        (( $(date +%s) - start >= wait )) && return 1
+        sleep 2
+    done
+    echo $$ > "$WIN_LOCK_DIR/pid"
+}
+
+# 잠금을 잡고 명령을 돌린다. 명령이 exit 해도 풀리게 subshell 로 돌린다. 못 잡으면 75.
+win_run_locked() {
+    local wait="$1" rc=0
+    shift
+    win_lock "$wait" || return 75
+    ( "$@" ) || rc=$?
+    rm -rf "$WIN_LOCK_DIR"
+    return "$rc"
+}
+
+# 손으로 하는 전환: tick 이 돌고 있으면 끝날 때까지(최대 5분) 기다렸다가 한다.
+win_manual_switch() {
+    local rc=0
+    if ! is_windows; then "$@"; return; fi
+    [[ -d "$WIN_LOCK_DIR" ]] && echo "정기 점검(tick)이 돌고 있어 끝나면 전환한다…"
+    win_run_locked 300 "$@" || rc=$?
+    (( rc == 75 )) && echo "Error: 정기 점검이 5분 넘게 끝나지 않아 전환하지 않았다. 잠시 뒤 다시 한다."
+    return "$rc"
+}
+
+win_agent_install() {
+    local wrapper git_bash vbs_win
+    write_agent_wrapper
+    wrapper=$(agent_wrapper_path)
+    # usr/bin/bash.exe 가 아니라 Git 의 bin/bash.exe — PATH(/usr/bin 등)를 잡아 준다.
+    git_bash="$(cygpath -w /)"
+    git_bash="${git_bash%\\}\bin\bash.exe"
+    [[ -f "$(cygpath -u "$git_bash")" ]] || git_bash=$(cygpath -w "$(command -v bash)")
+    mkdir -p "$BACKUP_DIR"
+    # VBS 문자열 안의 "" 는 따옴표 하나. 경로에 공백이 있어도 되게 bash 쪽은 '' 로 감싼다.
+    cat > "$WIN_AGENT_VBS" <<EOF
+CreateObject("WScript.Shell").Run """${git_bash}"" -c ""exec '${wrapper}' >> '${CRON_LOG}' 2>&1""", 0, False
+EOF
+    vbs_win=$(cygpath -w "$WIN_AGENT_VBS")
+    if ! powershell.exe -NoProfile -NonInteractive -Command "
+        \$a = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '//B \"$vbs_win\"'
+        \$t = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+        \$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+        Register-ScheduledTask -TaskName '$WIN_TASK_NAME' -Action \$a -Trigger \$t -Settings \$s -Force | Out-Null
+    "; then
+        echo "Error: 작업 스케줄러 등록 실패."
+        exit 1
+    fi
+    echo "Installed scheduled task: $WIN_TASK_NAME"
+    echo "  schedule: every 60s (--tick): emergency switch if the active"
+    echo "            account hits 5h ${EMERGENCY_FIVE}% / 7d ${EMERGENCY_SEVEN}%, plus the normal hourly switch at :$(printf '%02d' "$(sweep_minute)")"
+    echo "  launcher: $WIN_AGENT_VBS"
+    echo "  log:      $CRON_LOG"
+    echo ""
+    echo "To trigger immediately:  $0 --agent-kick"
+}
+
+win_agent_status() {
+    # schtasks 는 시스템 코드페이지(CP949)로 내보내 깨지므로 PowerShell 을 UTF-8 로 쓴다.
+    powershell.exe -NoProfile -NonInteractive -Command "
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        \$t = Get-ScheduledTask -TaskName '$WIN_TASK_NAME' -ErrorAction Stop
+        \$i = \$t | Get-ScheduledTaskInfo
+        'state:       ' + \$t.State
+        'last run:    ' + \$i.LastRunTime.ToString('yyyy-MM-dd HH:mm:ss')
+        'last result: ' + \$i.LastTaskResult
+        'next run:    ' + \$i.NextRunTime.ToString('yyyy-MM-dd HH:mm:ss')
+    " 2>/dev/null | tr -d '\r' || { echo "Not installed."; exit 1; }
+}
+
+win_agent_kick() {
+    if MSYS_NO_PATHCONV=1 schtasks.exe /Run /TN "$WIN_TASK_NAME" >/dev/null 2>&1; then
+        echo "Kicked $WIN_TASK_NAME"
+    else
+        echo "Error: 실행 실패 (설치됐는지 확인: --agent-install)"
+        exit 1
+    fi
+}
+
+win_agent_remove() {
+    MSYS_NO_PATHCONV=1 schtasks.exe /Delete /TN "$WIN_TASK_NAME" /F >/dev/null 2>&1 || true
+    rm -f "$WIN_AGENT_VBS" "$(agent_wrapper_path)"
+    echo "Removed scheduled task $WIN_TASK_NAME"
+}
+
 cmd_agent_install() {
+    if is_windows; then win_agent_install; return; fi
     if [[ "$(detect_platform)" != "macos" ]]; then
         echo "Error: --agent-install is macOS-only. Use --cron-install on Linux."
         exit 1
@@ -4479,6 +4684,7 @@ cmd_agent_install() {
 }
 
 cmd_agent_status() {
+    if is_windows; then win_agent_status; return; fi
     if [[ "$(detect_platform)" != "macos" ]]; then
         echo "macOS-only."
         exit 1
@@ -4494,6 +4700,7 @@ cmd_agent_status() {
 }
 
 cmd_agent_kick() {
+    if is_windows; then win_agent_kick; return; fi
     if [[ "$(detect_platform)" != "macos" ]]; then
         echo "macOS-only."
         exit 1
@@ -4509,6 +4716,7 @@ cmd_agent_kick() {
 }
 
 cmd_agent_remove() {
+    if is_windows; then win_agent_remove; return; fi
     if [[ "$(detect_platform)" != "macos" ]]; then
         echo "macOS-only."
         exit 1
@@ -4931,6 +5139,7 @@ show_usage() {
     echo "  --sync-current                             Refresh current account's backup from live state"
     echo "  --refresh [num...]                         만료된 백업 토큰을 claude -p 로 갱신 (지금 쓰는 계정 제외, 계정당 Haiku 1회)"
     echo "  --relogin <num>                            전환하지 않고 그 계정만 다시 로그인 (refresh 만료 계정용, 브라우저 로그인)"
+    echo "  --add-login <email>                        지금 계정은 그대로 두고 새 계정을 로그인해 추가 (브라우저 로그인)"
     echo "  --relogin-tg <num> [맥]                    (hub 맥) 그 맥·계정 로그인 링크를 텔레그램으로 보내고, 답장한 코드로 다시 로그인"
     echo "  --relogin-tg-prepare [num] [--elsewhere]   다시 로그인을 띄우고 링크를 찍는다. --elsewhere 는 .settings.reloginElsewhere 계정만(다른 도구용)"
     echo "  --agent-install                            Install/update the macOS LaunchAgent (recommended on macOS)"
@@ -5000,17 +5209,18 @@ main() {
             cmd_list
             ;;
         --switch)
-            cmd_switch
+            win_manual_switch cmd_switch
             ;;
         --switch-to)
             shift
-            cmd_switch_to "$@"
+            win_manual_switch cmd_switch_to "$@"
             ;;
         --switch-lowest)
-            cmd_switch_lowest
+            win_manual_switch cmd_switch_lowest
             ;;
         --tick)
-            cmd_tick
+            # Windows: 손으로 하는 전환이 돌고 있으면 이번 분은 건너뛴다.
+            if is_windows; then win_run_locked 0 cmd_tick || true; else cmd_tick; fi
             ;;
         --unstick)
             cmd_unstick
@@ -5069,6 +5279,10 @@ main() {
         --relogin)
             shift
             cmd_relogin "$@"
+            ;;
+        --add-login)
+            shift
+            cmd_add_login "$@"
             ;;
         --sync-current)
             cmd_sync_current

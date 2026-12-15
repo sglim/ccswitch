@@ -5,6 +5,8 @@
 여러 Claude 계정을 자동으로 돌려가며 사용해서, 한 계정의 5시간/주간 한도가 차도 작업이 막히지 않게 합니다. ccswitch 는 지금 시점에 가장 여유가 많은 계정을 골라 Claude Code 에 넘기고, LaunchAgent 가 1분마다 현재 계정을 검사해 100% 포화 시 즉시 전환하며 매시 정각에 정기 재평가합니다.
 
 > macOS 전용입니다. 로그인 키체인 (`/usr/bin/security`), `launchd`, `osascript` 알림과의 통합이 핵심이라서 그렇습니다. 스크립트 안에 best-effort 수준의 Linux/WSL 분기가 일부 있지만 공식 지원 계획은 없습니다.
+>
+> **Windows (Git Bash)** 에서도 돕니다 — 아래 「Windows」 절.
 
 ---
 
@@ -105,6 +107,7 @@ Next target: Account-3 (cold-warmup — 5h window untouched)
 | `--refresh [num...]` | 만료된 백업 토큰을 `claude -p` 로 갱신해 사용량을 다시 볼 수 있게 한다. 지금 쓰는 계정은 제외. 계정마다 Haiku 호출 1번(그 계정의 5h 창이 시작됨). 이미 죽은 토큰은 재로그인 안내 |
 | `--relogin <num>` | **전환하지 않고** 그 계정만 다시 로그인한다 — refresh 가 만료된 계정(`--list` 의 `refresh 만료`)용. 임시 설정 폴더에서 `claude auth login` 을 띄우고(브라우저가 안 열리면 주소를 열어 받은 코드를 붙여 넣는다 — ssh 로 들어와도 된다), 로그인한 계정이 그 번호의 계정일 때만 백업 칸에 저장. 지금 세션들의 로그인은 그대로다 |
 | `--relogin-tg <num> [맥]` | (hub 맥에서) 그 맥·계정 로그인 링크를 **텔레그램으로** 보낸다. 폰에서 로그인하고 나온 코드를 답장하면 그 맥이 저장하고 hub 가 「✅」로 답한다. hub 는 매시 모든 맥의 만료 임박 로그인을 스스로 보낸다(아래 「텔레그램으로 다시 로그인」) |
+| `--add-login <email>` | **지금 계정은 그대로 두고** 새 계정을 로그인해 추가한다. `--relogin` 과 같은 임시 설정 폴더에서 `claude auth login` 을 띄운다. 지금 세션에서 `/login` 으로 바꾼 뒤 `--add-account` 하면 그 `/login` 이 원래 계정의 refresh token 을 폐기해 백업 칸에 죽은 토큰이 남는다 — 새 계정은 이걸로 넣는다 |
 | `--sync-current` | 현재 계정 백업을 live 키체인/config 로 새로고침 |
 | `--agent-install` | macOS LaunchAgent 설치 (매분 `--tick`) |
 | `--tick` | LaunchAgent 용 1분 tick: ①현재 계정 100% 포화 시 즉시 전환 ②다른 계정의 7d 주간한도가 방금 리셋되면 그 계정으로 즉시 전환 ③매시 한 번 정기 switch-lowest (분은 호스트 이름 해시로 PC 마다 다름, `CCSWITCH_SWEEP_MINUTE=0..59` 로 고정). 그 외엔 no-op |
@@ -345,6 +348,15 @@ rm -rf ~/.claude-switch-backup
 **잘 되다가 cron 설치 후 망가짐** — macOS cron 은 `USER` 환경변수 + 키체인 접근이 없음. LaunchAgent 로 재설치: `--cron-remove` 후 `--agent-install`.
 
 ---
+
+## Windows (Git Bash)
+
+[Git for Windows](https://gitforwindows.org/) 의 Git Bash 에서 그대로 돕니다(`jq` 필요). Claude Code 가 Windows 에서는 `~/.claude/.credentials.json` 을 쓰므로 linux 경로를 탑니다.
+
+- `--agent-install` / `--agent-status` / `--agent-kick` / `--agent-remove` 는 LaunchAgent 대신 **작업 스케줄러**(`ccswitch-tick`, 매분 창 없이 `--tick`)를 다룹니다.
+- tick 이 매분 지금 계정 토큰을 백업 칸에 옮기고, 30분마다 `--refresh` 로 쉬는 계정의 만료된 토큰을 갱신합니다(정기 분에서 15분 비켜서).
+- 전환 직전에 대상 계정 access token 이 만료돼 있으면 먼저 갱신해 보고, 안 되면 옮기지 않습니다 — 폐기된 토큰을 live 에 쓰면 떠 있는 세션이 모두 「Login expired」로 멈춥니다.
+- 계정 추가는 `--add-login <email>` 을 씁니다.
 
 ## License
 
