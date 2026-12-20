@@ -4120,9 +4120,20 @@ cmd_relogin_tg_prepare() {
     done
 }
 
+# hub: 이 계정의 다시 로그인을 다른 도구가 메일 코드로 스스로 끝내는가(hub 의 .settings.telegram.autoRelogin 메일 꼴, glob).
+# 그런 계정은 링크 대신 「자동으로 다시 로그인하겠습니다」 한 줄만 보낸다 — 그 도구가 같은 로그인(relogin-tg.<번호>/out 의 링크)을
+# 끝내고 이 글에 결과를 답글로 단다(실패하면 그 답글에 링크를 붙인다). 설정이 없으면 예전과 같다.
+relogin_tg_auto() {
+    local email="$1" g
+    while IFS= read -r g; do
+        [[ -n "$g" && "$email" == $g ]] && return 0
+    done < <(jq -r '.settings.telegram.autoRelogin // [] | .[]? | strings' "$SEQUENCE_FILE" 2>/dev/null)
+    return 1
+}
+
 # hub: 맥 이름의 다시 로그인을 띄우고 링크를 텔레그램으로 보낸다. $2 = 번호(없으면 그 맥의 필요한 계정 전부).
 relogin_tg_send() {
-    local name="$1" only="${2:-}" host lines n email org state url mid
+    local name="$1" only="${2:-}" host lines n email org state url mid text
     tg_load || { echo "텔레그램 봇 설정이 없다(.settings.telegram 의 tokenVar·chatVar 변수)." >&2; return 1; }
     host=$(relogin_tg_host "$name")
     if [[ "$name" != "$(tg_name)" && -z "$host" ]]; then
@@ -4132,12 +4143,18 @@ relogin_tg_send() {
     lines=$(relogin_tg_on "$host" --relogin-tg-prepare $only </dev/null 2>/dev/null) || return 1
     while IFS=$'\x1f' read -r n email org state url; do
         [[ "$n" =~ ^[0-9]+$ && -n "$url" ]] || continue
-        mid=$(tg_send "🔑 [$name · $n] $email
+        if relogin_tg_auto "$email"; then
+            text="🔑 [$name · $n] $email
+$state 자동으로 다시 로그인하겠습니다."
+        else
+            text="🔑 [$name · $n] $email
 조직: $org
 $state
 ① 아래 링크를 열어 이 계정으로 로그인해 주세요. 조직을 고르라고 하면 위 조직을 고르세요.
 ② 나온 코드를 복사해 이 메시지에 답장으로 보내 주세요.
-$url") || true
+$url"
+        fi
+        mid=$(tg_send "$text") || true
         if [[ -n "$mid" ]]; then
             # 답장이 아닌 코드가 와도 그 링크 메시지에 반응을 달 수 있게 번호를 남긴다.
             mkdir -p "$BACKUP_DIR/relogin-tg-msg"
