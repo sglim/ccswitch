@@ -1172,8 +1172,20 @@ get_next_account_number() {
 readonly RESET_GRANT_DIR="$BACKUP_DIR/reset-grant"
 # 권이 끝나기 이만큼 전부터는 7d 가 조금이라도 있으면 쓴다 — 버리느니 쓴다.
 readonly RESET_GRANT_LEAD=1800
+# 「차서」 쓰는 것은 7d 가 이만큼은 됐을 때만(handicap 상한은 예외). unstick 은 창이 뜬 계정을 막힌 것으로 보려고
+# 포화 기준을 그 계정의 사용률까지 낮추는데, 한도 창은 Fable 한도에도 뜬다 — 7d 40% 에 권을 쓰지 않게.
+readonly RESET_GRANT_MIN_SEVEN=90
 # 쓴 기록(사람이 읽는 한 줄씩). hub 가 텔레그램으로 옮긴다(reset_claims_forward).
 readonly RESET_CLAIM_LOG="$BACKUP_DIR/reset-claims.log"
+
+# 계정 N 의 사용량을 마지막으로 본(캐시를 쓴) 지 몇 초 됐나. 본 적이 없으면 아주 큰 값.
+usage_cache_age() {
+    local f="$USAGE_CACHE_DIR/account-$1" m
+    [[ -f "$f" ]] || { echo 999999999; return 0; }
+    if [[ "$(detect_platform)" == "macos" ]]; then m=$(/usr/bin/stat -f %m "$f" 2>/dev/null || echo 0)
+    else m=$(/usr/bin/stat -c %Y "$f" 2>/dev/null || echo 0); fi
+    echo $(( $(date +%s) - m ))
+}
 
 # 응답의 초기화권을 계정 칸에 남긴다: "<grant id> <끝 epoch>". 7d 를 지우는 권이 없으면 지운다.
 # 대상이 아니라는 응답(surface 등)이면 손대지 않는다.
@@ -1219,20 +1231,27 @@ reset_grant_deadline() {
 #  ① 7d 가 차서(포화·handicap 상한) 더 못 쓴다 — 지우면 다시 쓸 수 있을 때만(5h 가 막힌 거면 소용없다).
 #  ② 기한(reset_grant_deadline — 권 끝, 로그인이 먼저 끝나면 로그인 끝)이 RESET_GRANT_LEAD 안이고
 #     7d 가 0 이 아니다. 로그인이 이미 끝났으면 쓰지 않는다 — 10분마다 실패 기록만 남는다.
+# ①이어도 자연 리셋이 기한보다 먼저이고 그때까지가 리셋 뒤 기한까지보다 짧으면 아낀다(RESET_HOLD_AT 에 리셋
+# 시각) — 곧 거저 지워질 것에 권을 쓰느니, 옮겼다가 리셋된 뒤에 쓴다. $5 = 0 이면 옮길 곳이 없는 것이라 아끼지 않는다.
 reset_grant_due() {
-    local n="$1" five="$2" seven="$3" hc="$4" ends login="" deadline kind now
-    RESET_DUE_WHY=""
+    local n="$1" five="$2" seven="$3" hc="$4" can_wait="${5:-1}" ends login="" deadline kind now nat=""
+    RESET_DUE_WHY="" RESET_HOLD_AT=""
     ends=$(reset_grant_ends "$n") || return 1
     [[ "$seven" =~ ^[0-9]+$ ]] && (( seven > 0 )) || return 1
     [[ "$hc" =~ ^[0-9]+$ ]] || hc=0
-    if { is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$hc"; } \
-       && ! is_saturated "$five" 0 && ! over_handicap_cap "$five" 0 "$hc"; then
-        RESET_DUE_WHY="7d ${seven}% 가 차서"
-        return 0
-    fi
     [[ -f "$LOGIN_EXPIRY_DIR/account-$n" ]] && { read -r login < "$LOGIN_EXPIRY_DIR/account-$n" 2>/dev/null || true; }
     read -r deadline kind <<<"$(reset_grant_deadline "$ends" "$login")"
     now=$(date +%s)
+    if { { is_saturated "$five" "$seven" && (( seven >= RESET_GRANT_MIN_SEVEN )); } || over_handicap_cap "$five" "$seven" "$hc"; } \
+       && ! is_saturated "$five" 0 && ! over_handicap_cap "$five" 0 "$hc"; then
+        [[ -f "$USAGE_CACHE_DIR/account-$n" ]] && { read -r _ _ _ nat _ < "$USAGE_CACHE_DIR/account-$n" || true; }
+        if (( can_wait )) && [[ "$nat" =~ ^[0-9]+$ ]] && (( nat > now && nat < deadline && nat - now < deadline - nat )); then
+            RESET_HOLD_AT="$nat"
+            return 1
+        fi
+        RESET_DUE_WHY="7d ${seven}% 가 차서"
+        return 0
+    fi
     [[ "$kind" == login ]] && (( deadline <= now )) && return 1
     if (( deadline - now <= RESET_GRANT_LEAD )); then
         if [[ "$kind" == login ]]; then
@@ -1300,17 +1319,27 @@ claim_reset_grant() {
 # $1 = claim(정말 쓴다) | simulate(미리보기 — 쓴 셈만 친다). 전역으로 돌려주므로 파이프가 아니라
 # <<<"$data" 로 부른다(warm_cold_targets 와 같다).
 claim_due_reset_grants() {
-    local mode="$1" rows="" row num email five seven handicap adjusted status rest
+    local mode="$1" data rows="" row num email five seven handicap adjusted status rest usable=0
+    data=$(cat)
+    # 옮길 곳(차지도 상한에 닿지도 않은 계정)이 있나 — 없으면 권을 아끼지 않는다.
+    while IFS=$'\x1f' read -r num email five seven handicap adjusted status rest; do
+        [[ "$status" == "ok" || "$status" == "estimated" ]] || continue
+        is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$handicap" || usable=1
+    done <<<"$data"
     while IFS= read -r row; do
         [[ -n "$row" ]] || continue
         IFS=$'\x1f' read -r num email five seven handicap adjusted status rest <<<"$row"
         if [[ "$status" == "ok" || "$status" == "estimated" ]] \
-           && reset_grant_due "$num" "$five" "$seven" "$handicap" \
+           && reset_grant_due "$num" "$five" "$seven" "$handicap" "$usable" \
            && { [[ "$mode" == "simulate" ]] || claim_reset_grant "$num" "$RESET_DUE_WHY"; }; then
             row=$(/usr/bin/awk -F$'\x1f' -v OFS=$'\x1f' '{ $4 = 0; $6 = ($3 ~ /^[0-9]+$/ ? $3 : 0) + $5; print }' <<<"$row")
         fi
+        if [[ "$mode" == "claim" && -n "$RESET_HOLD_AT" ]]; then
+            echo "Note: keeping Account-$num's reset grant — its weekly window resets on its own at $(fmt_epoch "$RESET_HOLD_AT" '+%m-%d %H:%M'), before the grant ends."
+        fi
+        RESET_HOLD_AT=""
         rows+="$row"$'\n'
-    done
+    done <<<"$data"
     RESET_DATA="${rows%$'\n'}"
 }
 
@@ -1953,7 +1982,7 @@ pick_from_usage_data() {
     # 별도로 모아, 있으면 그쪽을 먼저 쓴다. 전부 소진(100%)되면 기존 로직대로.
     local fable_num="" fable_score="" fable_rem=""
     # 초기화권이 남은 계정(reset-grant). 차면 초기화하고 계속 쓰므로 먼저 채운다.
-    local grant_num="" grant_ends="" grant_cur="" grant_seven="" g_ends g_cur g_seven
+    local grant_num="" grant_ends="" grant_cur="" grant_seven="" grant_hc="" grant_rem="" g_ends g_cur g_seven
     while IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem has_extra extra_util fable fable_hc; do
         [[ -z "$num" ]] && continue
         # 유효 Fable = 실제 사용률 + 계정별 Fable handicap.
@@ -2091,6 +2120,7 @@ pick_from_usage_data() {
             fi
             # 초기화권이 남은 계정을 먼저 채운다 — 차면 옮기지 않고 초기화하고 계속 쓴다
             # (claim_due_reset_grants). 권이 먼저 끝나는 쪽부터, 같으면 지금 계정(오가지 않게),
+            # handicap 이 작은 쪽(덜 쓰기로 한 계정은 뒤로), 7d 리셋이 이른 쪽(남은 몫이 먼저 사라진다),
             # 그다음 7d 가 높은 쪽(먼저 차서 먼저 쓴다).
             if g_ends=$(reset_grant_ends "$num"); then
                 g_cur=0; g_seven=0
@@ -2099,8 +2129,11 @@ pick_from_usage_data() {
                 why_acct "$num" "reset-grant 후보: 초기화권 ~$(fmt_epoch "$g_ends" '+%m-%d %H:%M'), 7d ${seven}%"
                 if [[ -z "$grant_num" ]] || (( g_ends < grant_ends )) \
                    || (( g_ends == grant_ends && g_cur > grant_cur )) \
-                   || (( g_ends == grant_ends && g_cur == grant_cur && g_seven > grant_seven )); then
+                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap < grant_hc )) \
+                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap == grant_hc && seven_rem_norm < grant_rem )) \
+                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap == grant_hc && seven_rem_norm == grant_rem && g_seven > grant_seven )); then
                     grant_num="$num"; grant_ends="$g_ends"; grant_cur="$g_cur"; grant_seven="$g_seven"
+                    grant_hc="$handicap"; grant_rem="$seven_rem_norm"
                 fi
             fi
             # 리셋이 임박한데 여유가 남은 계정. 가장 임박한 것부터,
@@ -2661,6 +2694,7 @@ sweep_minute() {
 readonly UNSTICK_FLAG="$BACKUP_DIR/unstick-on"
 readonly UNSTICK_STATE="$BACKUP_DIR/unstick-state"
 readonly UNSTICK_REPEAT_SECONDS=300
+readonly UNSTICK_BLIND_SECONDS=180
 readonly UNSTICK_NUDGE='[ccswitch 자동] 한도 창이 떠서 쓸 수 있는 계정으로 옮기고 1번(Stop)으로 닫았습니다. 한도는 신경 쓰지 말고 멈춘 일을 이어 가 주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한 서브에이전트가 있으면 다시 걸어 주십시오.'
 
 unstick_tmux() {
@@ -2676,9 +2710,38 @@ unstick_tmux() {
 unstick_is_dialog() {
     local tail_lines
     tail_lines=$(printf '%s\n' "$1" | /usr/bin/grep -v '^[[:space:]]*$' | tail -8)
-    /usr/bin/grep -q 'Enter to confirm' <<<"$(tail -1 <<<"$tail_lines")" || return 1
+    # 마지막 줄은 판마다 대소문자가 다르다(2.1.355 부터 「enter to confirm · esc to cancel」 — 대문자만
+    # 찾던 때는 켜 두어도 한 칸도 못 풀었다, 2026-12-22 실제 창으로 확인).
+    /usr/bin/grep -qi 'enter to confirm' <<<"$(tail -1 <<<"$tail_lines")" || return 1
     /usr/bin/grep -qE '^[[:space:]]*(❯[[:space:]]*)?1\. Stop and wait for limit to reset' <<<"$tail_lines" || return 1
     /usr/bin/grep -q 'usage credits' <<<"$tail_lines"
+}
+
+# 한도 고르기 창이 떠 있는 칸들. 모든 칸의 화면을 tmux 한 번으로 받아 awk 하나로 추린다 — 매분 도는데
+# 칸마다 tmux·grep 을 따로 띄우면 칸 40개에 프로세스가 수백 개라 바쁜 맥을 더 막는다(2026-12-22).
+# 여기서는 후보만 고르고, 누르기 직전에 unstick_is_dialog 가 다시 본다.
+# tmux 가 10초 안에 답하지 않으면 이번 분은 넘어간다.
+unstick_find() {
+    local tm="$1" p args=()
+    for p in $(perl -e 'alarm 10; exec @ARGV' "$tm" list-panes -a -F '#{pane_id}' 2>/dev/null); do
+        # 번호를 글로 넣으면 display-message 가 「%12」 를 시각 서식으로 읽어 % 를 지운다.
+        args+=(display-message -p -t "$p" '@@unstick-pane #{pane_id}' \; capture-pane -p -t "$p" \;)
+    done
+    (( ${#args[@]} > 0 )) || return 0
+    perl -e 'alarm 10; exec @ARGV' "$tm" "${args[@]}" 2>/dev/null | /usr/bin/awk '
+        function flush(  i, stop, credits) {
+            if (pane != "" && n > 0 && tolower(line[n]) ~ /enter to confirm/) {
+                for (i = n; i > n - 8 && i > 0; i--) {
+                    if (line[i] ~ /^[^0-9A-Za-z]*1\. Stop and wait for limit to reset/) stop = 1
+                    if (line[i] ~ /usage credits/) credits = 1
+                }
+                if (stop && credits) print pane
+            }
+            n = 0
+        }
+        /^@@unstick-pane %[0-9]+$/ { flush(); pane = $2; next }
+        /[^[:space:]]/ { line[++n] = $0 }
+        END { flush() }'
 }
 
 # 입력창에 쓰던 글이 있나(흐린 추천 문구는 빼고 본다 — claude-restart 와 같은 방식).
@@ -2690,30 +2753,31 @@ unstick_has_draft() {
 }
 
 cmd_unstick() {
-    local tm panes p screen title now hits="" forced=0
+    local tm p screen title now hits forced=0
     tm=$(unstick_tmux) || return 0
-    panes=$("$tm" list-panes -a -F '#{pane_id}' 2>/dev/null) || return 0
     now=$(date +%s)
-    for p in $panes; do
-        screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
-        unstick_is_dialog "$screen" && hits+="$p "
-    done
+    hits=$(unstick_find "$tm" || true)
     [[ -n "$hits" ]] || return 0
 
     # 같은 칸이 방금 풀었는데 또 막혔으면 지금 계정이 실제로 막힌 것 — 그 계정 사용률 이상을 빼고 다시 고른다.
+    # 지금 계정을 UNSTICK_BLIND_SECONDS 넘게 못 봤을(429) 때도 그렇게 본다 — 찼는지 모르는 채 창만 닫으면 바로 또 막힌다.
+    # (방금 옮겨 왔으면 옮길 때 조회해서 캐시가 새것이라 여기 걸리지 않는다.)
     touch "$UNSTICK_STATE"
+    local cur blind=0
+    cur=$(POOL=default identify_current_account 2>/dev/null || true)
+    [[ -n "$cur" ]] && (( $(usage_cache_age "$cur") >= UNSTICK_BLIND_SECONDS )) && blind=1
     for p in $hits; do
         local last
         last=$(/usr/bin/awk -v p="$p" '$1==p{print $2}' "$UNSTICK_STATE" | tail -1)
-        if [[ "$last" =~ ^[0-9]+$ ]] && (( now - last < UNSTICK_REPEAT_SECONDS )) && (( forced == 0 )); then
-            local cur cache c5 c7
-            cur=$(POOL=default identify_current_account 2>/dev/null || true)
+        [[ "$last" =~ ^[0-9]+$ ]] || last=0
+        if (( blind == 1 || now - last < UNSTICK_REPEAT_SECONDS )) && (( forced == 0 )); then
+            local cache c5 c7
             cache="$USAGE_CACHE_DIR/account-$cur"
             c5=0 c7=0
             [[ -n "$cur" && -f "$cache" ]] && { read -r c5 c7 _ < "$cache" || true; }
             [[ "$c5" =~ ^[0-9]+$ ]] || c5=0
             [[ "$c7" =~ ^[0-9]+$ ]] || c7=0
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p blocked again within ${UNSTICK_REPEAT_SECONDS}s — treating Account-$cur (5h ${c5}% / 7d ${c7}%) as blocked and re-picking."
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p $( (( now - last < UNSTICK_REPEAT_SECONDS )) && echo "blocked again within ${UNSTICK_REPEAT_SECONDS}s" || echo "blocked while Account-$cur has not been readable for a while") — treating Account-$cur (5h ${c5}% / 7d ${c7}%) as blocked and re-picking."
             CCSWITCH_EMERGENCY_FIVE=$(( c5 > 0 ? c5 : 100 )) CCSWITCH_EMERGENCY_SEVEN=$(( c7 > 0 ? c7 : 100 )) \
                 CCSWITCH_HYSTERESIS_DELTA=0 POOL=default "$BASH" "$(cron_script_path)" --switch-lowest 2>&1 \
                 | /usr/bin/grep -E '^(Decision|Switched|Note)' || true
@@ -2834,13 +2898,16 @@ cmd_tick_pool() {
                 util_rc=0
                 util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
             fi
-            # 그래도 못 보면 10분에 한 줄 남긴다 — 조용히 눈이 멀어 있지 않게.
-            if (( util_rc != 0 )); then
+            # 그래도 10분 넘게 못 보고 있으면 10분에 한 줄 남긴다 — 조용히 눈이 멀어 있지 않게. 429 는 계정마다
+            # 걸려(세션이 많으면 몇 분에 한 번만 된다) 한 번 실패는 흔하다 — 마지막으로 본 때로 가린다.
+            local unseen
+            unseen=$(usage_cache_age "$current")
+            if (( util_rc != 0 && unseen >= 600 )); then
                 local blind_file="$BACKUP_DIR/emergency-blind-${POOL:-default}" blind_at=0
                 [[ -f "$blind_file" ]] && { read -r blind_at < "$blind_file" || true; }
                 [[ "$blind_at" =~ ^[0-9]+$ ]] || blind_at=0
                 if (( $(date +%s) - blind_at >= 600 )); then
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Emergency check blind: usage fetch for current Account-$current failed (rc=$util_rc) — saturation will only be caught by the hourly sweep."
+                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Emergency check blind: no usage reading for current Account-$current in $(( unseen / 60 ))m (rc=$util_rc) — saturation will be caught by the hourly sweep, or by unstick when a limit dialog shows up."
                     date +%s > "$blind_file"
                 fi
             fi
