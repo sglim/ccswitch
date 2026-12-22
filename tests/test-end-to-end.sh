@@ -89,6 +89,8 @@ blocked 92 12 "- 95"; tick
 is "95% 면 그대로 두고, 봤으니 못 본다는 말도 없다" "1  95" "$(cur) $(cat "$E/log") $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
 blocked 0 12 "- 99"; tick
 is "초기화권을 쓴 뒤 옛 세션이 적은 99% 는 믿지 않는다" "1 0" "$(cur) $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
+blocked 92 12 "- 91"; tick
+is "1 낮은 것은 반올림 차이다 — 본 것으로 치고 높은 쪽을 쓴다" "1  92" "$(cur) $(cat "$E/log") $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
 blocked 92 12 "- 40"; tick
 is "마지막으로 본 것보다 낮은 값은 옛것이다" "1 92" "$(cur) $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
 blocked 92 12 "- 99" 7; tick

@@ -1234,7 +1234,9 @@ live_usage() { # <번호> → 조회와 같은 한 줄, 쓸 수 없으면 실패
     [[ "$lseven" =~ ^[0-9]+$ ]] || return 1
     [[ "$lfive" =~ ^[0-9]+$ ]] || lfive=$five
     age=$(usage_cache_age "$1")
-    (( lseven >= seven && lseven <= seven + 3 + age / 60 )) || return 1
+    # 같은 때 재도 상태줄이 1 낮게 나오곤 한다(52 대 53, 2026-12-22 실측) — 그만큼은 봐주고 높은 쪽을 쓴다.
+    (( lseven + 1 >= seven && lseven <= seven + 3 + age / 60 )) || return 1
+    (( lseven >= seven )) || lseven=$seven
     echo "$lfive $lseven $rest" | tee "$cache"
 }
 
