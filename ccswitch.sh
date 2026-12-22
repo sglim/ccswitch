@@ -3715,9 +3715,10 @@ cmd_refresh() {
 
     local email uuid org creds cfgfile old_exp new_exp D svc out rc new owner first reason stale
     local ok=0 fail=0 skip=0
-    # 중간에 끊긴 이전 실행이 남긴 임시 폴더·키체인 항목을 먼저 치운다.
+    # 중간에 끊긴 이전 실행이 남긴 임시 폴더·키체인 항목을 먼저 치운다. 10분 넘은 것만 — tick(초기화권·cold)과
+    # 30분마다 도는 --refresh 가 겹치면, 도는 중인 것의 새 토큰을 지워 그 계정의 로그인이 풀린다.
     for stale in "$BACKUP_DIR"/refresh.*; do
-        [[ -d "$stale" ]] || continue
+        [[ -d "$stale" && -n "$(/usr/bin/find "$stale" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || continue
         security delete-generic-password -s "$(dir_keychain_service "$stale")" -a "$USER" >/dev/null 2>&1 || true
         rm -rf "$stale"
     done
@@ -3787,6 +3788,17 @@ cmd_refresh() {
             mark_five_hour_touched "$n" "$email"
         fi
         owner=$(creds_owner "$new")
+        # 갱신한 순간 백업 칸의 옛 refresh token 은 무효다 — 주인 조회가 실패(429·네트워크, 빈 값)했다고 새 토큰을
+        # 버리면 그 계정은 다시 로그인해야 한다. 한 번 더 묻고, 그래도 모르면 저장한다: 이 칸의 토큰으로 받은
+        # 것이라 주인이 바뀔 수 없다. 버리는 것은 정말 다른 주인으로 나왔을 때뿐이다.
+        if (( new_exp > old_exp )) && [[ -z "$owner" ]]; then
+            sleep 1
+            owner=$(creds_owner "$new")
+            if [[ -z "$owner" ]]; then
+                echo "  Account-$n  주인 확인 실패(조회 불가) — 이 칸의 토큰으로 갱신한 것이라 저장한다"
+                owner="$uuid"$'\t'"$org"
+            fi
+        fi
         if (( new_exp > old_exp )) && [[ "$owner" == "$uuid"$'\t'"$org" ]]; then
             write_account_credentials "$n" "$email" "$new"
             echo "  Account-$n  ✅ 갱신 ($email, 만료 $(fmt_epoch $((new_exp / 1000)) '+%m-%d %H:%M'))"
