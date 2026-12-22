@@ -10,12 +10,14 @@ cmd=\$1; shift; s="" w=""
 while [ \$# -gt 0 ]; do case "\$1" in -s) s=\$2; shift 2;; -a) shift 2;; -w) if [ "\$cmd" = add-generic-password ]; then w=\$2; shift 2; else shift; fi;; *) shift;; esac; done
 [ "\$cmd\$s" = "add-generic-passwordClaude Code-credentials" ] && [ -f "\$K/live-ro" ] && exit 36
 f="\$K/kc-\$(printf '%s' "\$s" | shasum | cut -c1-20)"
+[ "\$cmd\$s" = "add-generic-passwordClaude Code-credentials" ] && [ -f "\$K/live-hook" ] && { mv "\$K/live-hook" "\$K/live-hook.done"; printf '%s' "\$w" > "\$f"; bash "\$K/live-hook.done" & command sleep 1; exit 0; }
 case "\$cmd" in add-generic-password) printf '%s' "\$w" > "\$f";; find-generic-password) [ -f "\$f" ] && cat "\$f" && echo || exit 44;; delete-generic-password) /bin/rm -f "\$f";; esac
 S
 cat > "$WORK/bin/claude" <<C
 #!/bin/bash
 source "$ROOT/ccswitch.sh" >/dev/null 2>&1; set +e
 K=\$(cat "$WORK/case")
+[ -f "\$K/before" ] && K="\$K" bash "\$K/before"
 if [ "\$1" = auth ]; then new='LOGIN'; else new=\$(read_temp_credential "\$CLAUDE_CONFIG_DIR" | jq -r .claudeAiOauth.refreshToken)x; fi
 j="{\"claudeAiOauth\":{\"accessToken\":\"A\$new\",\"refreshToken\":\"\$new\",\"expiresAt\":\$(( (\$(date +%s)+28800)*1000 )),\"refreshTokenExpiresAt\":9999999999999}}"
 security add-generic-password -U -s "\$(dir_keychain_service "\$CLAUDE_CONFIG_DIR")" -a "\$USER" -w "\$j" || printf '%s' "\$j" > "\$CLAUDE_CONFIG_DIR/.credentials.json"
@@ -36,7 +38,7 @@ rt() { jq -r .claudeAiOauth.refreshToken; }
 slot() { read_account_credentials "$1" "a$1@x" | rt; }
 count() { /usr/bin/find "$BACKUP_DIR" -maxdepth 1 -name "$1" | wc -l | tr -d ' '; }   # BACKUP_DIR 에 남은 임시 폴더·잠금 수
 begin() { # 지금 1번, 쉬는 2·3번(access 만료). 키체인·칸은 경우마다 새것이고, 앞 경우의 임시 폴더는 옆으로 치운다
-    case_no=$((case_no+1)); K="$WORK/case-$case_no"; mkdir -p "$K/old"; echo "$K" > "$WORK/case"
+    case_no=$((case_no+1)); K="$WORK/case-$case_no"; mkdir -p "$K/old"; echo "$K" > "$WORK/case"; export K
     /usr/bin/find "$BACKUP_DIR" -maxdepth 1 \( -name 'refresh*' -o -name 'relogin.*' -o -name 'lock.*' -o -name 'owner-cache*' \) -exec /bin/mv {} "$K/old/" \;
     /usr/bin/find "$BACKUP_DIR/credentials" -type f -exec /bin/mv {} "$K/old/" \;
     local n; for n in 1 2 3; do write_account_credentials $n a$n@x "$(tk R$n)"; conf $n > "$BACKUP_DIR/configs/.claude-config-$n-a$n@x.json"; done
@@ -82,6 +84,23 @@ begin; mkdir "$BACKUP_DIR/lock.account-2"; echo 999999 > "$BACKUP_DIR/lock.accou
 is "주인이 죽은 잠금은 치운다" R2x "$(slot 2)"
 begin; mkdir "$BACKUP_DIR/lock.account-2"; echo $$ > "$BACKUP_DIR/lock.account-2/pid"; cc --refresh 2 > "$K/out" 2>&1
 is "남이 쓰는 중이면 갱신을 건너뛴다" "R2 1" "$(slot 2) $(grep -c '쓰는 중 — 건너뜀' "$K/out")"
+
+begin; echo 'kill -TERM "$(cat "$K/cc-pid")"; exec sleep 1' > "$K/before"
+perl -e 'open F,">$ENV{K}/cc-pid"; print F $$; close F; exec @ARGV' /bin/bash "$ROOT/ccswitch.sh" --refresh 2 > "$K/out" 2>&1
+is "갱신 요청이 가는 중(회전 전)에 TERM 이 와도 끝난 뒤에 담는다" "R2x 0" "$(slot 2) $(count 'refresh.*')"
+begin; mkdir "$BACKUP_DIR/lock.account-2"; echo 999999 > "$BACKUP_DIR/lock.account-2/pid"; : > "$K/in"
+for i in 1 2 3 4 5 6; do /bin/bash -c "source '$ROOT/ccswitch.sh'; set +e; while [ ! -f '$K/go' ]; do :; done; acct_lock 2 0 && { echo x >> '$K/in'; command sleep 1; }" 2>/dev/null & done; command sleep 0.6; touch "$K/go"; wait
+is "죽은 잠금을 여럿이 함께 치워도 하나만 들어간다" 1 "$(grep -c x "$K/in")"
+begin; ( tui() { ( perform_switch 2 ) > "$K/out" 2>&1; }; echo '{}' > "$BACKUP_DIR/configs/.claude-config-2-a2@x.json"; tui )
+is "오래 떠 있는 프로세스(TUI)에서 전환이 실패해도 잠금을 남기지 않는다" "0 1" "$(count 'lock.*') $(grep -c '^Error' "$K/out")"
+begin; cat > "$K/live-hook" <<H
+/bin/bash '$ROOT/ccswitch.sh' --switch-to 3 > "$K/sw" 2>&1; touch "$K/sw-done"
+H
+cc --switch-to 2 > "$K/out" 2>&1; until_file "$K/sw-done"
+who3() { jq -r .oauthAccount.emailAddress "$HOME/.claude.json"; }
+is "전환 둘이 겹치면 차례로 한다 — 로그인과 설정이 같은 계정이다" "R3 a3@x 1" "$(kget "$LIVE" | rt) $(who3) $(grep -c '^Switched' "$K/sw")"
+begin; chmod 500 "$BACKUP_DIR"; ( perform_switch 2 ) > "$K/out" 2>&1; chmod 700 "$BACKUP_DIR"
+is "잠금을 만들 수 없으면(디스크) «갱신 중» 이라 하지 않는다" "1 R1" "$(grep -c '디스크 여유' "$K/out") $(kget "$LIVE" | rt)"
 
 # 반쪽 전환 — tick 처럼 set -e 가 꺼진 자리에서도
 who() { jq -r .oauthAccount.emailAddress "$HOME/.claude.json"; }

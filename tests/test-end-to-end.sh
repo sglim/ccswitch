@@ -107,7 +107,9 @@ gone() { ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log
 blocked 60 12 "- 61"; echo 429 > "$E/usage/2"; echo 429 > "$E/usage/3"; for n in 2 3; do echo "0 5 0 $(( $(date +%s) + 90*H )) false 0 0" > "$USAGE_CACHE_DIR/account-$n"; done; gone
 is "상태줄로 본 멀쩡한 계정을 두고 추정치뿐인 계정으로 옮기지 않는다" "1 1 0" "$(cur) $(grep -cE '^\* +1 .* 61 ' "$E/log") $(grep -cE '^\* +1 .*61\?' "$E/log")"
 blocked 60 12 "- 61"; rm -f "$LIVE_USAGE_DIR"/*; gone
-is "상태줄 값이 없으면 추정치(60?)" 1 "$(grep -cE '^. +1 .*60\?' "$E/log")"
+is "상태줄 값도 없고 12분 전에 본 것이면 추정치(60?)" 1 "$(grep -cE '^. +1 .*60\?' "$E/log")"
+blocked 60 4 "- 61"; rm -f "$LIVE_USAGE_DIR"/*; echo 429 > "$E/usage/2"; echo "0 5 0 $(( $(date +%s) + 90*H )) false 0 0" > "$USAGE_CACHE_DIR/account-2"; echo 429 > "$E/usage/3"; gone
+is "4분 전에 본 멀쩡한 지금 계정을 두고 추정치뿐인 계정으로 옮기지 않는다" "1 0" "$(cur) $(grep -cE '^. +1 .*60\?' "$E/log")"
 blocked 60 12 "- 61"; rm -f "$LIVE_USAGE_DIR"/* "$USAGE_CACHE_DIR/account-1"; gone
 is "429 인데 캐시도 없으면 옮기지 않고 멈춘다" "1 1" "$(cur) $(grep -c 'Aborted: rate-limited' "$E/log")"
 

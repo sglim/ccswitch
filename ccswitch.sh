@@ -1328,8 +1328,11 @@ reset_grant_due() {
     [[ "$seven" =~ ^[0-9]+$ ]] && (( seven > 0 )) || return 1
     [[ "$hc" =~ ^[0-9]+$ ]] || hc=0
     [[ -f "$LOGIN_EXPIRY_DIR/account-$n" ]] && { read -r login < "$LOGIN_EXPIRY_DIR/account-$n" 2>/dev/null || true; }
-    read -r deadline kind <<<"$(reset_grant_deadline "$ends" "$login")"
     now=$(date +%s)
+    # 로그인이 끝났거나 죽었으면 요청할 토큰이 없다 — 꽉 찼어도 마찬가지다. 예전엔 10분마다 실패하고 그때마다 텔레그램 글이 됐다.
+    [[ "$login" == revoked ]] && return 1
+    [[ "$login" =~ ^[0-9]+$ ]] && (( login > 0 && login <= now )) && return 1
+    read -r deadline kind <<<"$(reset_grant_deadline "$ends" "$login")"
     if { { is_saturated "$five" "$seven" && (( seven >= RESET_GRANT_MIN_SEVEN )); } || over_handicap_cap "$five" "$seven" "$hc"; } \
        && ! is_saturated "$five" 0 && ! over_handicap_cap "$five" 0 "$hc"; then
         [[ -f "$USAGE_CACHE_DIR/account-$n" ]] && { read -r _ _ _ nat _ < "$USAGE_CACHE_DIR/account-$n" || true; }
@@ -1340,7 +1343,6 @@ reset_grant_due() {
         RESET_DUE_WHY="7d ${seven}% 가 차서"
         return 0
     fi
-    [[ "$kind" == login ]] && (( deadline <= now )) && return 1
     if (( deadline - now <= RESET_GRANT_LEAD )); then
         if [[ "$kind" == login ]]; then
             RESET_DUE_WHY="로그인이 $(fmt_epoch "$deadline" '+%m-%d %H:%M') 에 끝나 그 전에(7d ${seven}%)"
@@ -1770,9 +1772,10 @@ gather_all_usage() {
                 echo "  [Account-$num $email] login expired (refresh token) — excluded (run --relogin $num)" >&2
             fi
         elif util_pair=$(fetch_account_utilization "$num" "$email" "$cred_cached") \
-             || { fetch_rc=$?; [[ "$num" == "$pool_cur" ]] && util_pair=$(live_usage "$num"); }; then
-            # 지금 계정만 조회가 막히면(429) 묵은 추정치가 되어, 실측이 없는 다른 계정으로 옮기곤 했다. 상태줄이 적은 값이 있으면
-            # 그것이 실측이다(live_usage).
+             || { fetch_rc=$?; [[ "$num" == "$pool_cur" ]] && { util_pair=$(live_usage "$num") \
+                  || { (( $(usage_cache_age "$num") <= 600 )) && util_pair=$(cat "$USAGE_CACHE_DIR/account-$num"); }; }; }; then
+            # 지금 계정만 조회가 막히면(429) 묵은 추정치가 되어, 실측이 없는 다른 계정으로 옮기곤 했다. 상태줄이 적은 값이나
+            # 10분 안에 본 값(매분 점검이 캐시에 적는다)이 있으면 그것이 실측이다.
             status="ok"
         else
             cache_file="$USAGE_CACHE_DIR/account-$num"
@@ -3691,6 +3694,13 @@ cmd_show_usage() {
 }
 
 # Perform the actual account switch
+# 전환을 그만둔다 — 잡은 잠금을 풀고 나간다.
+switch_fail() {
+    acct_unlock "$1"
+    acct_unlock "switch-$POOL"
+    exit 1
+}
+
 perform_switch() {
     local target_account="$1"
     # 이 풀의 계정이 아니거나 다른 풀이 쓰는 중이면 전환하지 않는다(같은 토큰을 두 폴더가 쓰면 한쪽이 무효).
@@ -3699,10 +3709,21 @@ perform_switch() {
         exit 1
     fi
 
-    # 이 계정을 갱신하는 중이면 끝나기를 기다린다 — 칸의 토큰이 곧 무효가 된다.
-    if ! acct_lock "$target_account" 60; then
-        echo "Error: Account-$target_account 의 토큰을 다른 프로세스가 갱신하는 중이라 전환하지 않는다 — 잠시 뒤 다시 한다."
-        exit 1
+    # 다른 전환이 도는 중이거나 이 계정을 갱신하는 중이면 끝나기를 기다린다 — 칸의 토큰이 곧 무효가 된다.
+    # 여기서부터는 exit 대신 switch_fail 로 나간다(TUI 는 서브셸에서 불러 프로세스가 살아 있으므로 잠금이 남는다).
+    local lock_rc=0 lock_what="다른 전환이 도는 중"
+    acct_lock "switch-$POOL" 60 || lock_rc=$?
+    if (( lock_rc == 0 )); then
+        lock_what="Account-$target_account 의 토큰을 다른 프로세스가 갱신하는 중"
+        acct_lock "$target_account" 60 || lock_rc=$?
+    fi
+    if (( lock_rc != 0 )); then
+        if (( lock_rc == 2 )); then
+            echo "Error: $BACKUP_DIR 에 쓸 수 없어 전환하지 않았다 — 디스크 여유를 확인한다."
+        else
+            echo "Error: ${lock_what}이라 전환하지 않았다 — 잠시 뒤 다시 한다."
+        fi
+        switch_fail "$target_account"
     fi
 
     local target_email
@@ -3739,7 +3760,7 @@ perform_switch() {
     backup_live_credentials
     if (( BACKUP_UNSAVED == 3 )); then
         echo "Error: 지금 로그인을 백업하지 못해 전환하지 않는다 — 디스크 여유와 키체인을 확인한다."
-        exit 1
+        switch_fail "$target_account"
     fi
     if (( BACKUP_UNSAVED == 2 )); then
         echo "Error: 지금 로그인된 계정(${current_email:-모름})이 ccswitch 에 없어 전환하지 않는다 — 전환하면 그 로그인을 잃는다."
@@ -3747,7 +3768,7 @@ perform_switch() {
         echo "  → 버려도 되면: Claude Code 에서 /logout 한 뒤 다시 전환"
         # 긴급 경로가 매분 전 계정을 조회하며 되풀이하지 않게 한다.
         if [[ -n "$current_account" && "$current_account" != "null" ]]; then echo "$current_account $(date +%s)" > "$(emergency_hold_file)"; fi
-        exit 1
+        switch_fail "$target_account"
     fi
     if [[ -n "$current_account" && "$current_account" != "null" && -n "$current_email" ]]; then
         write_account_config "$current_account" "$current_email" "$current_config"
@@ -3761,7 +3782,7 @@ perform_switch() {
     if [[ -z "$target_creds" || -z "$target_config" ]]; then
         echo "Error: Missing backup data for Account-$target_account ($target_email)"
         echo "  → Log in to that account in Claude Code, then run: $0 --add-account"
-        exit 1
+        switch_fail "$target_account"
     fi
 
     # access token 이 만료된 계정은 옮기기 전에 먼저 갱신해 본다. 갱신이 안 되는(폐기된) 토큰을
@@ -3772,7 +3793,7 @@ perform_switch() {
         target_creds=$(read_account_credentials "$target_account" "$target_email")
         if (( $(creds_expires_at "$target_creds") <= ( $(date +%s) + 60 ) * 1000 )); then
             echo "Error: Account-$target_account ($target_email) 토큰을 갱신하지 못해 전환하지 않는다 — $0 --relogin $target_account"
-            exit 1
+            switch_fail "$target_account"
         fi
     fi
 
@@ -3782,7 +3803,7 @@ perform_switch() {
     oauth_section=$(echo "$target_config" | jq '.oauthAccount' 2>/dev/null) || oauth_section=""
     if [[ -z "$oauth_section" || "$oauth_section" == "null" ]]; then
         echo "Error: Invalid oauthAccount in backup"
-        exit 1
+        switch_fail "$target_account"
     fi
     
     # Merge with current config and validate
@@ -3801,29 +3822,34 @@ perform_switch() {
         "$(get_claude_config_path)" 2>/dev/null) || merged_config=""
     if [[ -z "$merged_config" ]]; then
         echo "Error: Failed to merge config"
-        exit 1
+        switch_fail "$target_account"
     fi
 
     # Step 3: Activate target account. tick 은 ( … ) || true 안이라 set -e 가 꺼져 있다 — 실패를 직접 본다.
     # 토큰과 설정 가운데 하나만 바뀌면 다음 백업이 남의 칸을 가리키므로, 설정을 못 쓰면 토큰을 되돌린다.
     local live_before
     live_before=$(read_live_credential || true)
+    # 이 사이에 끊기면 토큰과 설정이 서로 다른 계정이 된다 — 둘을 다 쓸 때까지 신호를 받지 않는다.
+    trap '' TERM INT HUP
     if ! write_credentials "$target_creds"; then
         echo "Error: 로그인을 바꾸지 못해 전환하지 않았다."
-        exit 1
+        switch_fail "$target_account"
     fi
     if ! write_json "$(get_claude_config_path)" "$merged_config"; then
         [[ -z "$live_before" ]] || write_credentials "$live_before" || true
         echo "Error: 설정 파일을 쓰지 못해 전환을 되돌렸다."
-        exit 1
+        switch_fail "$target_account"
     fi
-    acct_unlock "$target_account"
     
+    trap - TERM INT HUP
+
     # Step 4: Update state
     set_pool_active "$target_account"
     local updated_sequence
     updated_sequence=$(jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.lastUpdated = $now' "$SEQUENCE_FILE")
     write_json "$SEQUENCE_FILE" "$updated_sequence"
+    acct_unlock "$target_account"
+    acct_unlock "switch-$POOL"
 
     local target_org_uuid target_org_name target_label
     target_org_uuid=$(jq -r --arg num "$target_account" '.accounts[$num].organizationUuid // ""' "$SEQUENCE_FILE")
@@ -3887,27 +3913,40 @@ cache_saturated() {
     return 1
 }
 
-# 계정 칸 잠금. 갱신(칸의 토큰을 회전시켜 다시 쓰기까지)과 전환(칸을 읽어 live 에 쓰기까지)이 겹치면 세션들이 방금 무효가 된
-# 토큰을 쥐고, access 가 끝나는 때 모두 멈춘다. 같은 프로세스가 다시 잡는 것은 된다. 주인이 죽었거나 3분 넘은 잠금은 치운다.
-acct_lock() { # <번호> [기다릴 초] → 잡으면 0
-    local d="${BACKUP_DIR:?}/lock.account-${1:?}" wait="${2:-0}" start pid
-    start=$(date +%s)
+# 잠금. 갱신(칸의 토큰을 회전시켜 다시 쓰기까지)과 전환(칸을 읽어 live 에 쓰기까지)이 겹치면 세션들이 방금 무효가 된 토큰을 쥐고,
+# access 가 끝나는 때 모두 멈춘다. 열쇠는 계정 번호, 또는 switch-<풀>(전환끼리 — 토큰과 설정이 서로 다른 계정이 되지 않게).
+# 둘 다 잡을 때는 switch 를 먼저 잡는다. 같은 프로세스가 다시 잡는 것은 된다. 주인이 죽었거나 3분 넘은 잠금은 치운다.
+lock_dir() { echo "${BACKUP_DIR:?}/lock.account-${1:?}"; }
+lock_stale() { # <폴더>
+    local pid
+    [[ -d "$1" ]] || return 1
+    pid=$(cat "$1/pid" 2>/dev/null || true)
+    { [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; } || (( $(date +%s) - $(file_mtime "$1") > 180 ))
+}
+acct_lock() { # <열쇠> [기다릴 초] → 0 잡음 · 1 남이 쓰는 중 · 2 잠금을 만들 수 없음(디스크)
+    local d wait="${2:-0}" start
+    d=$(lock_dir "$1"); start=$(date +%s)
     while ! /bin/mkdir "$d" 2>/dev/null; do
-        pid=$(cat "$d/pid" 2>/dev/null || true)
-        [[ "$pid" == "$$" ]] && return 0
-        if { [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; } || (( $(date +%s) - $(file_mtime "$d") > 180 )); then
-            rm -rf "$d"
-        elif (( $(date +%s) - start >= wait )); then
-            return 1
-        else
-            sleep 1
+        [[ -d "$d" ]] || { [[ -d "$BACKUP_DIR" && -w "$BACKUP_DIR" ]] && /bin/mkdir "$d" 2>/dev/null && break; [[ -d "$d" ]] || return 2; }
+        [[ "$(cat "$d/pid" 2>/dev/null || true)" == "$$" ]] && return 0
+        if lock_stale "$d"; then
+            # 치우는 것도 하나만 한다 — 둘이 함께 치우면 뒤엣것이 새 주인의 잠금을 지워 둘 다 들어간다. 잡은 뒤 다시 본다.
+            if /bin/mkdir "$d.break" 2>/dev/null; then
+                lock_stale "$d" && rm -rf "$d"
+                rmdir "$d.break" 2>/dev/null || true
+                continue
+            elif (( $(date +%s) - $(file_mtime "$d.break") > 30 )); then
+                rmdir "$d.break" 2>/dev/null || true
+            fi
         fi
-        [[ -d "$BACKUP_DIR" ]] || return 1
+        (( $(date +%s) - start >= wait )) && return 1
+        sleep 1
     done
-    echo $$ > "$d/pid"
+    echo $$ 2>/dev/null > "$d/pid" || { rm -rf "$d"; return 2; }
 }
 acct_unlock() {
-    local d="${BACKUP_DIR:?}/lock.account-${1:?}"
+    local d
+    d=$(lock_dir "$1")
     [[ "$(cat "$d/pid" 2>/dev/null || true)" == "$$" ]] && rm -rf "$d"
     return 0
 }
@@ -3968,6 +4007,11 @@ cmd_refresh() {
     REFRESH_TMP=""
     REFRESH_HELD=""
     trap 'drop_temp_login "$REFRESH_TMP"; [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"' EXIT
+    # 신호 trap 을 두면 bash 는 도는 명령(doctor)이 끝난 뒤에 받는다. 없으면 곧바로 위 EXIT 로 가, 아직 회전하지 않은 옛 토큰만 보고
+    # 폴더를 지운 뒤에 doctor 가 새 토큰을 받아 온다.
+    trap 'exit 143' TERM
+    trap 'exit 130' INT
+    trap 'exit 129' HUP
     for n in "${targets[@]}"; do
         [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"
         REFRESH_HELD=""
@@ -4100,7 +4144,7 @@ cmd_refresh() {
         sleep 1
     done
     [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"
-    trap - EXIT
+    trap - EXIT TERM INT HUP
     echo
     if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" == 1 ]]; then
         echo "터칭 $ok · 실패 $fail · 건너뜀 $skip"
@@ -4240,6 +4284,7 @@ relogin_store() {
         return 1
     fi
     (( locked == 0 )) || acct_unlock "$n"
+    rm -f "$LOGIN_EXPIRY_DIR/account-$n"   # 옛 로그인의 만료 시각 — 다음 조회가 새것으로 채운다
     echo "✅ Account-$n ($email) 다시 로그인됨 — 백업 칸에 저장. 지금 세션들은 그대로다."
     # 받은 토큰으로 사용량도 바로 받는다 — 캐시에 들어가 표·picker 가 정각 조회를 기다리지 않는다.
     local u f s fr sr five_txt seven_txt

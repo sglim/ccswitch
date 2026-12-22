@@ -109,3 +109,10 @@ is "리셋 시각을 모르면 앞당기지 않는다" 6 "$(pick_from_usage_data
 for mode in claim simulate; do
     is "맨 앞 계정이 nobackup 이어도 끝까지 간다($mode)" "0 2" "$( ( unset RESET_HOLD_AT RESET_DUE_WHY; claim_due_reset_grants $mode <<<"$(row 1 - 5 0 5 $((65*H)) nobackup)"$'\n'"$(row 2 - 60 0 60 $((90*H)))"; echo "$? $(wc -l <<<"$RESET_DATA" | tr -d ' ')" ) 2>&1 )"
 done
+
+# 로그인이 끝난 계정은 꽉 찼어도 요청하지 않는다(10분마다 실패 글이 텔레그램으로 갔다)
+mkdir -p "$LOGIN_EXPIRY_DIR"; grant 2 $((now+60*H)); cache 2 99 $((now+110*H))
+echo $((now-3600)) > "$LOGIN_EXPIRY_DIR/account-2"; no "로그인이 끝났으면 99% 여도 안 쓴다" reset_grant_due 2 - 99 0
+echo revoked > "$LOGIN_EXPIRY_DIR/account-2"; no "로그인이 죽었으면(revoked) 안 쓴다" reset_grant_due 2 - 99 0
+echo $((now+50*H)) > "$LOGIN_EXPIRY_DIR/account-2"; yes "로그인이 살아 있으면 쓴다" reset_grant_due 2 - 99 0
+/bin/rm "$LOGIN_EXPIRY_DIR/account-2"; yes "만료 시각을 모르면 쓴다" reset_grant_due 2 - 99 0
