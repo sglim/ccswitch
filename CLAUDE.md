@@ -90,6 +90,7 @@ wrapper 스크립트(`agent-switch-lowest`, 이름은 레거시)는 `exec ... ${
 - Hysteresis (`HYSTERESIS_DELTA`, 기본 10%p) 는 current+target 둘 다 `status=="ok"` 일 때만 switch 차단. `stale`/`cold`/`estimated`/`blocked-handicap` 은 우회.
 
 - **자격증명 저장소는 둘이다**(키체인 `Claude Code-credentials` / 키체인이 잠긴 ssh 세션용 `~/.claude/.credentials.json`). 서로 다른 계정일 수 있다. 백업은 `backup_live_credentials` 로 **토큰 주인(프로필 API `/api/oauth/profile`)의 칸에만** 쓴다. `.claude.json` 의 `oauthAccount` 를 믿고 쓰면 남의 토큰이 들어간다(2026-09: 1·2번 칸이 같은 토큰 → 폐기). 주인 확인 실패·더 오래된 토큰이면 쓰지 않는다.
+- **키체인 맥에 `<풀>/.credentials.json` 이 남아 있으면 전환이 떠 있는 세션에 안 닿는다**(파일의 내용이 아니라 존재가 문제 — Claude Code 가 변경 감지를 이 파일의 mtime 으로 한다. 2026-08 m1, 10-29 m5). tick 이 cron.log 에, `--show-usage` 가 표 아래에 알린다(`leftover_credentials_file`). 키체인이 잠긴 세션이 쓰는 중일 수 있어 지우지 않는다.
 - live 에 쓸 때(`write_credentials`)는 Claude Code 와 같은 규칙: 키체인이 되면 키체인만, 잠겼으면 파일. 같은 토큰을 두 저장소에 넣지 말 것 — 한쪽이 갱신(회전)하면 다른 쪽이 무효가 된다.
 - 풀 폴더 키체인 이름: 기본 폴더는 `Claude Code-credentials`, 그 밖은 `Claude Code-credentials-<sha256(폴더 절대경로) 앞 8자>`. default 풀은 `CLAUDE_CONFIG_DIR` 를 **비운 채** 띄운다(명시하면 접미사 이름을 찾는다). **같은 토큰을 두 저장소·두 풀에 두지 말 것** — 한쪽이 갱신(회전)하면 다른 쪽이 무효가 된다(2026-09-26 실제로 로그인이 풀림). 풀 전환은 백업 칸 ↔ 풀 저장소로 옮기는 것이고, 배타 규칙이 동시 사용을 막는다.
 

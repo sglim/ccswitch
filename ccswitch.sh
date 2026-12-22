@@ -2863,8 +2863,30 @@ emergency_on_hold() {
     (( $(date +%s) - at < EMERGENCY_HOLD_SECONDS ))
 }
 
+# 키체인을 쓰는 맥에 <풀 폴더>/.credentials.json 이 남아 있으면 알린다(파일이 바뀔 때마다 한 번). 이 파일이
+# 있으면 떠 있는 Claude Code 는 변경 감지를 이 파일의 수정 시각으로 해서, 키체인만 바꾸는 전환을 못 따라온다 —
+# 옛 계정으로 계속 돌다 한도에 멈춘다(2026-08 m1, 2026-10-29 m5). 키체인이 잠긴 세션이 쓰는 중일 수 있어
+# 지우지는 않고 알리기만 한다(cron.log 와 --show-usage). 키체인에 항목이 없으면 그 파일이 진짜 로그인이라 말하지 않는다.
+leftover_credentials_file() {
+    local f
+    f="$(pool_dir)/.credentials.json"
+    [[ -f "$f" && "$(detect_platform)" == "macos" && -n "$(read_live_store keychain)" ]] || return 1
+    echo "$f"
+}
+
+warn_leftover_credentials_file() {
+    local f marker stamp
+    f=$(leftover_credentials_file) || return 0
+    marker="$BACKUP_DIR/credentials-file-warned-${POOL:-default}"
+    stamp=$(/usr/bin/stat -f %m "$f" 2>/dev/null || echo 0)
+    [[ -f "$marker" && "$(cat "$marker" 2>/dev/null)" == "$stamp" ]] && return 0
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Leftover $f — running Claude Code sessions will not follow account switches while it exists. If no ssh-side (locked keychain) session uses it: mv '$f' '$f.bak'"
+    echo "$stamp" > "$marker"
+}
+
 cmd_tick_pool() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
+    warn_leftover_credentials_file || true
 
     local minute current email util five seven
     minute=$(date +%M)
@@ -3527,6 +3549,10 @@ cmd_show_usage() {
     data=$(echo "$data" | filter_pool_rows "$current")
 
     echo "$data" | predict_next_target "$current"
+    local leftover
+    if leftover=$(leftover_credentials_file); then
+        echo "주의: $leftover 가 남아 있어 떠 있는 Claude Code 세션이 계정 전환을 못 따라옵니다. 키체인이 잠긴 세션(ssh)이 쓰는 것이 아니면 다른 이름으로 옮기세요."
+    fi
 }
 
 # Perform the actual account switch
