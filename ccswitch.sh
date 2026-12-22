@@ -109,7 +109,7 @@ why_acct() {
 # 한쪽만 99 면 99% 인 현재 계정을 picker 가 다시 골라 그 자리에 머문다.
 # (cache_saturated 는 MTD 과금 회피용이라 실제 100% 기준을 그대로 쓴다.)
 readonly EMERGENCY_FIVE="${CCSWITCH_EMERGENCY_FIVE:-99}"
-readonly EMERGENCY_SEVEN="${CCSWITCH_EMERGENCY_SEVEN:-99}"
+EMERGENCY_SEVEN="${CCSWITCH_EMERGENCY_SEVEN:-99}"   # tick 이 빠르게 차는 계정에서 낮춘다(그 tick 안에서만)
 # 전부 포화라 긴급 전환이 지금 계정에 머물렀으면, 이만큼은 매분 전 계정 조회를 다시 하지 않는다.
 readonly EMERGENCY_HOLD_SECONDS=600
 
@@ -1252,7 +1252,7 @@ file_mtime() {
 # rate_limits.seven_day.{used_percentage,resets_at} 를 넘기고, 스크립트가 live-usage/<resets_at> 에 「5h 7d」(5h 없으면 -)를
 # 적는다. 어느 계정 것인지는 리셋 시각으로 가린다 — 캐시의 7d 리셋과 같은 것만. 3분 안에 적힌 것만 쓴다.
 # 오래된 세션이 옛 값을 다시 적을 수 있고, 초기화권을 쓰면 리셋 시각은 그대로인 채 7d 만 0 이 된다. 그래서 마지막으로 본 값보다
-# 낮은 것과, 그 사이 오를 수 있는 폭(분당 1%p + 3)을 넘는 것은 버린다. 맞으면 캐시에도 적는다(뒤의 판단이 같은 값을 본다).
+# 낮은 것과, 그 사이 오를 수 있는 폭(분당 3%p + 3 — 2026-12-23 세션 스물이 몰렸을 때 분당 1.25%p 였다)을 넘는 것은 버린다. 맞으면 캐시에도 적는다(뒤의 판단이 같은 값을 본다).
 live_usage() { # <번호> → 조회와 같은 한 줄, 쓸 수 없으면 실패
     local cache="$USAGE_CACHE_DIR/account-$1" now f five seven reset rest lfive lseven age
     /bin/mkdir -p "$LIVE_USAGE_DIR" 2>/dev/null
@@ -1270,7 +1270,7 @@ live_usage() { # <번호> → 조회와 같은 한 줄, 쓸 수 없으면 실패
     [[ "$lfive" =~ ^[0-9]+$ ]] || lfive=$five
     age=$(usage_cache_age "$1")
     # 같은 때 재도 상태줄이 1 낮게 나오곤 한다(52 대 53, 2026-12-22 실측) — 그만큼은 봐주고 높은 쪽을 쓴다.
-    (( lseven + 1 >= seven && lseven <= seven + 3 + age / 60 )) || return 1
+    (( lseven + 1 >= seven && lseven <= seven + 3 + age / 20 )) || return 1
     (( lseven >= seven )) || lseven=$seven
     echo "$lfive $lseven $rest" | tee "$cache"
 }
@@ -3067,7 +3067,9 @@ cmd_tick_pool() {
         # (2026-12-11 m6: 11:38 에 access 가 몇 분 남은 7번으로 옮긴 뒤 11:43~12:37 동안 못 봐서
         # 12:23 부터 세션 7개가 주간 한도 창에 멈췄고, 12:37 정기 sweep 의 sync 에서야 옮겼다).
         # 실패하면(429 가 아닐 때) live 를 백업 칸에 옮기고 한 번 더 묻는다.
-        local util_rc=0
+        local util_rc=0 prev_seven="" prev_age
+        prev_age=$(usage_cache_age "$current")
+        [[ -f "$USAGE_CACHE_DIR/account-$current" ]] && { read -r _ prev_seven _ < "$USAGE_CACHE_DIR/account-$current" || true; }
         if [[ -n "$email" ]]; then
             util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
             if (( util_rc == 1 )); then
@@ -3101,8 +3103,15 @@ cmd_tick_pool() {
             # 다시 묻지 않는다 — 매분 전 계정 조회(429 위험)가 된다. 리셋은 아래 7d fast
             # path(캐시만 봄)와 정기 sweep 이 잡는다.
             # handicap 상한도 매분 본다 — 정기 sweep 에서만 보면 한 시간 동안 상한을 넘겨 쓴다.
-            local hc reason=""
+            local hc reason="" rise
             hc=$(jq -r --arg n "$current" '.accounts[$n].handicap // 0' "$SEQUENCE_FILE")
+            # 빠르게 차는 중이면 다음 점검(1분 뒤) 전에 100% 에 닿아 세션들이 한도 창에 멈춘다. 앞 점검에서 오른 만큼 문턱을 낮춘다(95 까지).
+            # 이 tick 의 모든 판단(초기화권·picker)이 같은 문턱을 쓴다 — 여기만 낮추면 picker 가 지금 계정을 다시 고른다.
+            if [[ "$prev_seven" =~ ^[0-9]+$ ]] && (( prev_age >= 30 && prev_age <= 600 && seven > prev_seven )); then
+                rise=$(( ((seven - prev_seven) * 60 + prev_age - 1) / prev_age ))
+                (( rise <= 4 )) || rise=4
+                (( EMERGENCY_SEVEN - rise >= 95 )) && EMERGENCY_SEVEN=$(( EMERGENCY_SEVEN - rise ))
+            fi
             if is_saturated "$five" "$seven"; then
                 reason="Emergency: Account-$current saturated (5h=${five}% 7d=${seven}%)"
             elif over_handicap_cap "$five" "$seven" "$hc"; then

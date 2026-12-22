@@ -78,6 +78,17 @@ is "방금 본 계정이 한 번 429 면 조용하다" "1 " "$(cur) $(cat "$E/lo
 touch -t "$(date -v-20M '+%Y%m%d%H%M')" "$USAGE_CACHE_DIR/account-1"; tick
 yes "20분째 못 보고 있으면 말한다" grep -q 'Emergency check blind: no usage reading' "$E/log"
 
+# 빠르게 차면 문턱을 낮춰 미리 움직인다
+fast() { # 앞 7d%, 몇 초 전, 지금 7d%, 남은 권
+    setup 1; u 1 $((100*H)) $3 $4 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H))
+    echo "0 $1 0 $(( $(date +%s) + 100*H )) false 0 0" > "$USAGE_CACHE_DIR/account-1"; touch -t "$(date -v-$2S '+%Y%m%d%H%M.%S')" "$USAGE_CACHE_DIR/account-1"; tick; }
+fast 94 60 97 1; is "1분에 3%p 오르며 97% 면 초기화권을 쓴다" "1 0" "$(cur) $(cut -d' ' -f2 "$E/usage/1")"
+fast 94 60 97 0; is "권이 없으면 97% 에서 옮긴다(지금 계정을 다시 고르지 않는다)" 2 "$(cur)"
+fast 96 540 97 0; is "천천히 오르면 97% 에서는 머문다" 1 "$(cur)"
+fast 40 60 60 1; is "빨라도 아직 멀면 머문다" "1 60" "$(cur) $(cut -d' ' -f2 "$E/usage/1")"
+fast 90 60 95 0; is "아무리 빨라도 95% 아래로는 낮추지 않는다(95 에서 옮김)" 2 "$(cur)"
+fast 88 60 94 0; is "94% 는 머문다" 1 "$(cur)"
+
 # 조회가 막힌 동안 상태줄이 적은 값(live-usage/<7d 리셋>)으로 본다
 blocked() { # 마지막으로 본 7d%, 몇 분 전, 상태줄 값, [리셋이 다르면 1]
     setup 1; echo 429 > "$E/usage/1"; u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); R=$(( $(date +%s) + 100*H ))
