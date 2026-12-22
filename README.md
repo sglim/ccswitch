@@ -195,7 +195,7 @@ on 일 때는 `--tick` 의 7d 리셋 fast-path 도 같은 규칙을 따릅니다
 | 1 | **stale** | `status=="unavailable"` — 토큰 만료, switch 로 refresh 유도 |
 | 2 | **cold (Fable 여유)** | `5h=0` + `5h_reset` 없음 + **`7d < 90`**(`CCSWITCH_COLD_MAX_SEVEN`) **이면서 Fable 잔량 있음**(0~99%) — 5h 클럭 시작 목적 · 5h 제한이 없는 계정(Ultra — 건드린 뒤에도 5h 가 안 열린 계정, 표에 5h `-`)은 제외 |
 | 3 | **fable-first** | healthy 계정 중 **Fable 주간 한도에 여유가 남은**(0~99%) 계정. Fable 사용률이 낮은(=많이 남은) 순. Fable 은 별도 주간 한도라 남아 있으면 먼저 쓰는 게 이득 |
-| 3½ | **reset-grant** | 7d 를 지우는 **초기화권이 남은** 계정(표의 `Reset` 칸). 권이 먼저 끝나는 쪽 → 지금 계정 → 7d 가 높은 쪽. 차면 옮기지 않고 초기화하고 계속 쓴다(아래 「초기화권」) |
+| 3½ | **reset-grant** | 7d 를 지우는 **초기화권이 남은** 계정(표의 `Reset` 칸). 권이 먼저 끝나는 쪽 → 지금 계정 → 하루 안에 저절로 리셋되는 쪽 → 저절로 리셋된 뒤 권을 채울 시간이 없는 쪽 → handicap 이 작은 쪽 → 7d 리셋이 이른 쪽. 차면 옮기지 않고 초기화하고 계속 쓴다(아래 「초기화권」) |
 | 4 | **cold (Fable 소진)** | cold 조건은 맞지만 Fable 이 100%(또는 미지원)인 계정. Fable 잔량이 tier 보다 우선하므로 여기로 밀린다 |
 | 5 | **healthy** | 두 윈도우 모두 100% 미만. handicap 유무 무관 — handicap 은 `adjusted` 점수에만 반영되고 tier 를 나누지 않음. 따라서 handicap 계정이라도 adjusted 가 최저면 이 tier 에서 선택됨 |
 | 6 | **maxed-with-extra (alt)** | 한 윈도우 100% 이지만 `hasExtraUsageEnabled` 이고 **현재 active 가 아닌** 계정 — 동등 후보 간 round-robin |

@@ -42,8 +42,8 @@ for n in 1 2 3 6 7; do grant $n $((now+72*H)); done
 d=$(row 1 - 9 20 29 $((70*H)); row 2 - 1 10 11 $((127*H)); row 3 - 8 0 8 $((19*H)); row 5 - 0 0 0 $((132*H)); row 6 - 2 0 2 $((91*H)); row 7 - 5 0 5 $((154*H)))
 is "지금 계정에 권이 있으면 머문다" 7 "$(pick_from_usage_data 7 <<<"$d")"
 is "권이 없는 계정에 있으면: handicap 없고 리셋이 이른 3번" 3 "$(pick_from_usage_data 5 <<<"$d")"
-is "3번이 빠지면 6번(1·2번은 handicap 이 있어 뒤)" 6 "$(pick_from_usage_data 5 <<<"$(grep -v '^3' <<<"$d")")"
-is "1·2번만 남으면 handicap 이 작은 2번" 2 "$(pick_from_usage_data 5 <<<"$(grep -vE '^(3|6|7)' <<<"$d")")"
+is "3번이 빠지면 1번(리셋되고 2시간 뒤 권이 끝난다 — handicap 20 이어도)" 1 "$(pick_from_usage_data 5 <<<"$(grep -v '^3' <<<"$d")")"
+is "1·3번이 빠지면 6번(2번은 handicap 이 있어 뒤)" 6 "$(pick_from_usage_data 5 <<<"$(grep -vE '^(1|3)' <<<"$d")")"
 d3=$(row 3 - 12 10 22 $((18*H)); row 5 - 0 0 0 $((132*H)); row 6 - 2 0 2 $((91*H)))
 is "18시간 뒤 리셋될 3번은 handicap 10 이어도 6번보다 먼저(남은 88% 가 거저 사라진다)" 3 "$(pick_from_usage_data 5 <<<"$d3")"
 d3=$(row 3 - 12 10 22 $((40*H)); row 5 - 0 0 0 $((132*H)); row 6 - 2 0 2 $((91*H)))
@@ -92,3 +92,14 @@ no  "로그인이 이미 끝났으면 쓰지 않는다" reset_grant_due 6 - 20 0
 cache 6 99 $((now+19*H)); echo $((now+30*H)) > "$LOGIN_EXPIRY_DIR/account-6"
 yes "리셋(19h) 뒤 로그인 끝(30h)까지가 더 짧으면 아끼지 않는다" reset_grant_due 6 - 99 0
 rm -f "$LOGIN_EXPIRY_DIR/account-6" "$RESET_GRANT_DIR/account-6"
+
+# 채우는 차례: 저절로 리셋된 뒤 권 끝까지 하루가 안 남는 계정을 앞당긴다(2026-12-22 의 실제 숫자)
+/usr/bin/find "$RESET_GRANT_DIR" -type f -delete
+for n in 1 2 5 6 7; do grant $n $((now+66*H)); done
+R1="$(row 1 - 9 20 29 $((65*H)))"; R2="$(row 2 - 2 10 12 $((122*H)))"; R5="$(row 5 - 0 0 0 $((127*H)))"; R6="$(row 6 - 2 0 2 $((86*H)))"
+is "권 끝보다 먼저 저절로 리셋되는 계정은 handicap 이 있어도 먼저 채운다" 1 "$(pick_from_usage_data 9 <<<"$R1"$'\n'"$R2"$'\n'"$R5"$'\n'"$R6")"
+is "채우던 계정은 다 채울 때까지 떠나지 않는다" 7 "$(pick_from_usage_data 7 <<<"$R1"$'\n'"$R6"$'\n'"$(row 7 - 55 0 55 $((149*H)))")"
+is "handicap 상한(20 + 80)에 닿으면 고르지 않는다" 6 "$(pick_from_usage_data 9 <<<"$(row 1 - 80 20 100 $((65*H)))"$'\n'"$R2"$'\n'"$R6")"
+is "모두 권 끝 뒤에 리셋되면 예전처럼 handicap 이 작고 리셋이 이른 쪽" 6 "$(pick_from_usage_data 9 <<<"$R2"$'\n'"$R5"$'\n'"$R6")"
+is "하루 안에 저절로 리셋될 3번은 그보다도 먼저" 3 "$(grant 3 $((now+66*H)); pick_from_usage_data 9 <<<"$R1"$'\n'"$(row 3 - 24 10 34 $((14*H)))"$'\n'"$R6")"
+is "리셋 시각을 모르면 앞당기지 않는다" 6 "$(pick_from_usage_data 9 <<<"$(row 1 - 9 20 29 0)"$'\n'"$R6")"
