@@ -32,8 +32,16 @@
 
 ## 5. 남은 정리
 
-- 키체인이 잠긴 세션(ssh 에서 뜬 tmux)의 Claude 는 `<풀 폴더>/.credentials.json` 을 쓰고, 에이전트(화면 로그인
-  쪽)는 키체인을 바꾼다 → 전환이 세션에 안 닿는다. m1 은 tmux 서버를 화면 로그인 쪽에서 띄워(TmuxLauncher.app)
-  해결했다. `claude`/tick 이 이 어긋남을 감지해 알리게 한다.
-- `--switch-lowest` 의 「Account-2 only -23%p below」처럼 음수가 나오는 문구(cold 대상일 때) 정리.
-- m5 에도 같은 구성을 깐다. m3(회사 9계정)는 풀 하나(default) 그대로.
+- [x] `.credentials.json` 이 남아 전환이 세션에 안 닿는 것을 감지해 알리기 (2026-12-22, `leftover_credentials_file`)
+- [x] `--switch-lowest` 의 음수 문구 — 「N%p higher than current」 로 말한다
+- [x] m5 에도 같은 구성, m6(회사)도 (2026-11)
+
+## 6. 다음에 볼 것 (2026-12-22)
+
+- **PR #3 합치기** — `claude doctor` 로 모델 호출 없이 토큰을 갱신한다. 합치면 포화 계정을 깨워도 과금이 없고,
+  dot-files 의 30분짜리 `ccswitch-refresh` 작업이 필요 없어진다(tick 이 sweep 1분 전에 한다).
+- **지금 계정 사용량을 API 없이 보기** — `/api/oauth/usage` 는 계정마다 몇 번만 받아 주고 429 를 준다(2026-12-22 실측: 연달아
+  4~5번이면 막히고, 세션이 많을 때는 1~2분에 한 번 성공). Claude Code 는 상태줄 스크립트에
+  `rate_limits.seven_day.{used_percentage,resets_at}` 를 응답마다 넘겨 준다 — 리셋 시각으로 어느 계정 것인지 가려진다.
+  상태줄이 이것을 파일로 적고 tick 이 읽으면 조회 없이 거의 바로 안다. 지금은 조회로 충분해 하지 않았다.
+- 메뉴바 위젯(`ccswitch-statusbar`)에 초기화권 칸, 5h 제한이 없을 때 5h 칸 빼기(표는 이미 그렇다).

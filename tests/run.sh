@@ -3,6 +3,19 @@
 # HOME 을 임시 폴더로 바꾸고 curl·tmux 를 가짜로 끼워, 실제 계정·키체인·세션·API 에는 닿지 않는다.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
+# 이름을 안 주면 묶음마다 따로 띄워 나란히 돌린다(묶음은 저마다 임시 HOME 을 쓴다).
+if (( $# == 0 )); then
+    out=$(mktemp -d "${TMPDIR:-/tmp}/ccswitch-test-out.XXXXXX"); pids=() rc=0
+    for f in "$ROOT"/tests/test-*.sh; do
+        name=$(basename "$f" .sh); name=${name#test-}
+        "$BASH" "$0" "$name" > "$out/$name" 2>&1 & pids+=($!)
+    done
+    for p in "${pids[@]}"; do wait "$p" || rc=1; done
+    cat "$out"/*; rm -rf "$out"
+    (( rc == 0 )) && echo "모두 통과" || echo "실패한 묶음이 있다"
+    exit "$rc"
+fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ccswitch-test.XXXXXX")
 mkdir -p "$WORK/home" "$WORK/bin"
 REAL_TMUX=$(command -v tmux || true)

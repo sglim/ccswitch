@@ -312,6 +312,15 @@ rm -rf ~/.claude-switch-backup
 
 ---
 
+## 시험
+
+```bash
+bash tests/run.sh            # 전부 (묶음을 나란히, 20초 안쪽)
+bash tests/run.sh picker     # 한 묶음만
+```
+
+임시 `HOME` 에서 가짜 `curl`·`security`·`tmux`·`claude` 로 돌아 실제 계정·키체인·세션·API 에 닿지 않습니다. macOS 기본 bash 3.2 로 돕니다.
+
 ## 문제 해결
 
 **"accessToken expired; skipping"** — 해당 계정의 OAuth 토큰 만료. 쉬는 계정은 약 8시간이면 이 상태가 된다. LaunchAgent 가 켜져 있으면 매시 sweep 1분 전에 `--refresh` 가 자동으로 갱신하고, 바로 보려면 `ccswitch.sh --refresh <num>`. ccswitch 는 토큰 refresh 를 직접 수행하지 않고 Claude Code(`claude doctor`)에게 맡긴다. 갱신이 「refresh 토큰이 이미 죽음」 으로 실패하면 macOS 알림이 한 번 뜬다 — 그 계정으로 `/login` 후 `--add-account`.
