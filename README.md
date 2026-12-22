@@ -247,6 +247,15 @@ CCSWITCH_HYSTERESIS_DELTA=5 ccswitch.sh --switch-lowest
 
 ---
 
+### 사용량 조회가 막힐 때 (선택)
+
+사용량 API 는 세션이 많으면 몇 분에서 몇십 분까지 429 를 준다. 상태줄 스크립트(`~/.claude/settings.json` 의 `statusLine`)가 받은 값을
+파일로 남기면, 매분 점검이 그동안 그 값으로 한도를 본다. 스크립트에 이 한 줄을 더하면 된다(`$input` 은 받은 stdin JSON).
+
+```bash
+d=~/.claude-switch-backup/live-usage; [ -d "$d" ] && jq -r '.rate_limits | select(.seven_day.resets_at) | "\(.seven_day.resets_at|floor) \(.five_hour.used_percentage // "-") \(.seven_day.used_percentage|floor)"' <<<"$input" | while read -r r u; do echo "$u" > "$d/$r"; done
+```
+
 ## LaunchAgent vs cron
 
 | | LaunchAgent (`--agent-install`) | cron (`--cron-install`) |

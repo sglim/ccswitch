@@ -56,6 +56,8 @@ readonly USAGE_API_TIMEOUT=5
 # longer TTL only delays the *other* accounts' numbers.
 # Force a live fetch: CCSWITCH_USAGE_CACHE_TTL=0 ccswitch.sh --show-usage
 readonly USAGE_CACHE_DIR="$BACKUP_DIR/usage-cache"
+# 상태줄 스크립트가 적는 사용량(live_usage). 폴더가 있을 때만 적게 해 두면 ccswitch 없는 맥에서는 아무 일도 없다.
+readonly LIVE_USAGE_DIR="$BACKUP_DIR/live-usage"
 readonly USAGE_CACHE_TTL="${CCSWITCH_USAGE_CACHE_TTL:-120}"
 # 토큰 해시 → 주인(accountUuid, organizationUuid). creds_owner 참고.
 readonly OWNER_CACHE_FILE="$BACKUP_DIR/owner-cache"
@@ -1203,9 +1205,37 @@ readonly RESET_CLAIM_LOG="$BACKUP_DIR/reset-claims.log"
 usage_cache_age() {
     local f="$USAGE_CACHE_DIR/account-$1" m
     [[ -f "$f" ]] || { echo 999999999; return 0; }
-    if [[ "$(detect_platform)" == "macos" ]]; then m=$(/usr/bin/stat -f %m "$f" 2>/dev/null || echo 0)
-    else m=$(/usr/bin/stat -c %Y "$f" 2>/dev/null || echo 0); fi
+    m=$(file_mtime "$f")
     echo $(( $(date +%s) - m ))
+}
+file_mtime() {
+    if [[ "$(detect_platform)" == "macos" ]]; then /usr/bin/stat -f %m "$1" 2>/dev/null || echo 0
+    else /usr/bin/stat -c %Y "$1" 2>/dev/null || echo 0; fi
+}
+
+# 조회가 막혔을 때(429) 지금 계정의 사용량을 상태줄에서 얻는다. Claude Code 는 응답마다 상태줄 스크립트에
+# rate_limits.seven_day.{used_percentage,resets_at} 를 넘기고, 스크립트가 live-usage/<resets_at> 에 「5h 7d」(5h 없으면 -)를
+# 적는다. 어느 계정 것인지는 리셋 시각으로 가린다 — 캐시의 7d 리셋과 같은 것만. 3분 안에 적힌 것만 쓴다.
+# 오래된 세션이 옛 값을 다시 적을 수 있고, 초기화권을 쓰면 리셋 시각은 그대로인 채 7d 만 0 이 된다. 그래서 마지막으로 본 값보다
+# 낮은 것과, 그 사이 오를 수 있는 폭(분당 1%p + 3)을 넘는 것은 버린다. 맞으면 캐시에도 적는다(뒤의 판단이 같은 값을 본다).
+live_usage() { # <번호> → 조회와 같은 한 줄, 쓸 수 없으면 실패
+    local cache="$USAGE_CACHE_DIR/account-$1" now f five seven reset rest lfive lseven age
+    /bin/mkdir -p "$LIVE_USAGE_DIR" 2>/dev/null
+    [[ -f "$cache" ]] || return 1
+    read -r five seven rest < "$cache" || true
+    reset=$(echo "$rest" | awk '{print $2}'); now=$(date +%s)
+    [[ "$seven" =~ ^[0-9]+$ && "$reset" =~ ^[0-9]+$ ]] && (( reset > now )) || return 1
+    for f in "$LIVE_USAGE_DIR"/*; do [[ "${f##*/}" =~ ^[0-9]+$ ]] && (( ${f##*/} <= now )) && /bin/rm -f "$f"; done
+    f="$LIVE_USAGE_DIR/$reset"
+    [[ -f "$f" ]] && (( now - $(file_mtime "$f") <= 180 )) || return 1
+    # 리셋 시각이 같은 계정이 둘이면 누구 것인지 모른다.
+    [[ "$(cat "$USAGE_CACHE_DIR"/account-* 2>/dev/null | awk -v r="$reset" '$4 == r' | wc -l)" -eq 1 ]] || return 1
+    read -r lfive lseven < "$f" || true
+    [[ "$lseven" =~ ^[0-9]+$ ]] || return 1
+    [[ "$lfive" =~ ^[0-9]+$ ]] || lfive=$five
+    age=$(usage_cache_age "$1")
+    (( lseven >= seven && lseven <= seven + 3 + age / 60 )) || return 1
+    echo "$lfive $lseven $rest" | tee "$cache"
 }
 
 # 응답의 초기화권을 계정 칸에 남긴다: "<grant id> <끝 epoch>". 7d 를 지우는 권이 없으면 지운다.
@@ -2977,6 +3007,9 @@ cmd_tick_pool() {
                 util_rc=0
                 util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
             fi
+            # 그래도 안 되면 상태줄이 적어 둔 값으로 본다(live_usage).
+            local live_row
+            if (( util_rc != 0 )) && live_row=$(live_usage "$current"); then util=$live_row; util_rc=0; fi
             # 그래도 10분 넘게 못 보고 있으면 10분에 한 줄 남긴다 — 조용히 눈이 멀어 있지 않게. 429 는 계정마다
             # 걸려(세션이 많으면 몇 분에 한 번만 된다) 한 번 실패는 흔하다 — 마지막으로 본 때로 가린다.
             local unseen

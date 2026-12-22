@@ -77,4 +77,26 @@ echo "0 50 0 $(( $(date +%s) + 100*H )) false 0 0" > "$USAGE_CACHE_DIR/account-1
 is "방금 본 계정이 한 번 429 면 조용하다" "1 " "$(cur) $(cat "$E/log")"
 touch -t "$(date -v-20M '+%Y%m%d%H%M')" "$USAGE_CACHE_DIR/account-1"; tick
 yes "20분째 못 보고 있으면 말한다" grep -q 'Emergency check blind: no usage reading' "$E/log"
+
+# 조회가 막힌 동안 상태줄이 적은 값(live-usage/<7d 리셋>)으로 본다
+blocked() { # 마지막으로 본 7d%, 몇 분 전, 상태줄 값, [리셋이 다르면 1]
+    setup 1; echo 429 > "$E/usage/1"; u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); R=$(( $(date +%s) + 100*H ))
+    echo "0 $1 0 $R false 0 0" > "$USAGE_CACHE_DIR/account-1"; touch -t "$(date -v-$2M '+%Y%m%d%H%M.%S')" "$USAGE_CACHE_DIR/account-1"
+    rm -rf "$LIVE_USAGE_DIR"; mkdir -p "$LIVE_USAGE_DIR"; echo "$3" > "$LIVE_USAGE_DIR/$(( R + ${4:-0} * H ))"; }
+blocked 92 12 "- 99"; tick
+is "상태줄이 99% 라면 조회 없이도 옮긴다" "2 1" "$(cur) $(grep -c 'saturated (5h=0% 7d=99%)' "$E/log")"
+blocked 92 12 "- 95"; tick
+is "95% 면 그대로 두고, 봤으니 못 본다는 말도 없다" "1  95" "$(cur) $(cat "$E/log") $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
+blocked 0 12 "- 99"; tick
+is "초기화권을 쓴 뒤 옛 세션이 적은 99% 는 믿지 않는다" "1 0" "$(cur) $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
+blocked 92 12 "- 40"; tick
+is "마지막으로 본 것보다 낮은 값은 옛것이다" "1 92" "$(cur) $(awk '{print $2}' "$USAGE_CACHE_DIR/account-1")"
+blocked 92 12 "- 99" 7; tick
+is "리셋 시각이 다르면 다른 계정 것이다" "1 1" "$(cur) $(grep -c 'check blind' "$E/log")"
+blocked 92 12 "- 99"; touch -t "$(date -v-5M '+%Y%m%d%H%M')" "$LIVE_USAGE_DIR/$R"; tick
+is "3분 넘은 값은 쓰지 않는다" 1 "$(cur)"
+blocked 92 12 "- 99"; echo "0 5 0 $R false 0 0" > "$USAGE_CACHE_DIR/account-3"; tick
+is "리셋 시각이 같은 계정이 둘이면 쓰지 않는다" 1 "$(cur)"
+blocked 92 12 "깨진 줄"; tick
+is "깨진 줄은 쓰지 않는다" 1 "$(cur)"
 for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E
