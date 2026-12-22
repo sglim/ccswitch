@@ -2470,10 +2470,9 @@ cmd_remove_account() {
         macos)
             security delete-generic-password -s "Claude Code-Account-${account_num}-${email}" 2>/dev/null || true
             ;;
-        linux|wsl)
-            rm -f "$BACKUP_DIR/credentials/.claude-credentials-${account_num}-${email}.json"
-            ;;
     esac
+    # 맥에도 키체인을 비춘 파일이 있다 — 남기면 지운 계정의 토큰이 평문으로 남고, 같은 번호·메일로 다시 읽힌다.
+    rm -f "${BACKUP_DIR:?}/credentials/.claude-credentials-${account_num}-${email}.json"
     rm -f "$BACKUP_DIR/configs/.claude-config-${account_num}-${email}.json"
     rm -f "$BACKUP_DIR/expiry-notified/account-${account_num}"
     
@@ -4312,7 +4311,10 @@ tg_send() {
     tg_load || return 1
     local args=(--data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$1" --data-urlencode "disable_web_page_preview=true")
     [[ -n "${2:-}" ]] && args+=(--data-urlencode "reply_to_message_id=$2")
-    tg_api sendMessage "${args[@]}" | jq -r '.result.message_id // empty'
+    # 텔레그램은 거절(429·400)할 때도 JSON 으로 답한다 — 글 번호가 없으면 실패로 친다.
+    local mid
+    mid=$(tg_api sendMessage "${args[@]}" | jq -r '.result.message_id // empty') || return 1
+    [[ -n "$mid" ]] && echo "$mid"
 }
 
 # 메시지에 이모지 반응을 단다(바꾼다). 봇이 쓸 수 있는 반응 이모지만 된다(👀 👍 👎 …).
@@ -4678,7 +4680,10 @@ relogin_tg_on() {
     if [[ -z "$host" ]]; then
         "$(resolve_modern_bash)" "$(cron_script_path)" "$@"
     else
-        ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "~/.local/bin/ccswitch.sh $*"
+        # 붙은 뒤에 그 맥이 멈추면 ssh 는 몇 시간을 기다리고, 그동안 이 맥의 tick(긴급 전환까지)이 통째로 멈춘다. 가장 긴 일은
+        # 코드 넣기(90초)라 150초에서 끊는다. 망만 끊긴 것은 30초에 알아챈다.
+        perl -e 'alarm shift; exec @ARGV' "${CCSWITCH_SSH_LIMIT:-150}" \
+            ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 "$host" "~/.local/bin/ccswitch.sh $*"
     fi
 }
 

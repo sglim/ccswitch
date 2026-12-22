@@ -112,4 +112,19 @@ is "주인 조회가 안 되면 «다른 계정»이라 하지 않는다" "R2 1"
 begin; mkdir "$BACKUP_DIR/relogin.WAITING"; echo "$owner2" > "$K/profile"; cc --relogin 2 > "$K/out" 2>&1
 yes "기다리는 다른 로그인의 폴더를 지우지 않는다" test -d "$BACKUP_DIR/relogin.WAITING"
 is "내 임시 폴더는 지운다" 1 "$(count 'relogin.*')"
+
+# 지운 계정의 토큰이 파일에 남지 않는다
+begin; echo y | cc --remove-account 2 > "$K/out" 2>&1
+is "계정을 지우면 키체인을 비춘 파일도 지운다" 0 "$(/usr/bin/find "$BACKUP_DIR/credentials" -name '*-2-a2@x.json' | wc -l | tr -d ' ')"
+
+# hub: 다른 맥이 붙은 뒤 멈춰도 이 맥의 tick 은 넘어간다 · 텔레그램이 거절하면 보낸 것이 아니다
+begin; printf '#!/bin/sh\nexec sleep 30\n' > "$WORK/bin/ssh"; chmod +x "$WORK/bin/ssh"; hash -r; t0=$SECONDS
+( CCSWITCH_SSH_LIMIT=1 relogin_tg_on x@y --relogin-tg-prepare ) > /dev/null 2>&1; rc=$?
+yes "멈춘 ssh 를 끊는다" test $(( SECONDS - t0 )) -lt 8 -a "$rc" -ne 0
+/bin/rm "$WORK/bin/ssh"; hash -r
+tg_load() { TG_CHAT=1; }; tg_api() { cat "$K/tg"; }
+echo '{"ok":false,"error_code":429}' > "$K/tg"; out=$(tg_send 글); is "텔레그램이 거절하면 실패다" "1:" "$?:$out"
+echo '{"ok":true,"result":{"message_id":77}}' > "$K/tg"; out=$(tg_send 글); is "보내지면 글 번호를 준다" "0:77" "$?:$out"
+eval "$(sed -n '/^tg_load() {/,/^}/p; /^tg_api() {/,/^}/p' "$ROOT/ccswitch.sh")"
+
 unset -f sleep cc; for x in security claude curl osascript terminal-notifier; do /bin/rm -f "$WORK/bin/$x"; done; hash -r
