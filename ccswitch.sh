@@ -3658,8 +3658,12 @@ cmd_refresh() {
         if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" != 1 ]] && (( old_exp > now_ms + 600000 )); then
             echo "  Account-$n  아직 유효 — 건너뜀"; skip=$((skip+1)); continue
         fi
-        if cache_saturated "$n"; then
-            echo "  Account-$n  포화(캐시 기준 5h/7d 100%) — 건너뜀 (깨우면 MTD 과금)"
+        # 포화 계정은 깨우면 추가 사용(MTD)으로 과금될 수 있어 건너뛴다 — 단 추가 사용이 꺼진
+        # 계정(캐시 5번째 칸 false)은 과금될 수 없으니 갱신한다. 건너뛰면 토큰이 계속 만료라
+        # 사용량을 다시 못 봐 캐시의 100% 가 며칠씩 남고, 그사이 들어온 초기화권도 못 본다
+        # (2026-12-22 m6: 8개가 「100?」 로 며칠 묶였는데 갱신해 보니 2번은 실제로 7d 1% 였다).
+        if cache_saturated "$n" && [[ "$(awk '{print $5}' "$USAGE_CACHE_DIR/account-$n" 2>/dev/null)" != "false" ]]; then
+            echo "  Account-$n  포화(캐시 기준 5h/7d 100%)이고 추가 사용이 켜져 있음 — 건너뜀 (깨우면 MTD 과금)"
             skip=$((skip+1)); continue
         fi
         uuid=$(jq -r --arg n "$n" '.accounts[$n].uuid // ""' "$SEQUENCE_FILE")
