@@ -2828,7 +2828,7 @@ cmd_unstick() {
         && mv "$UNSTICK_STATE.tmp" "$UNSTICK_STATE"
 }
 
-# 자동 갱신 대상: access token 이 10분 안에 만료(또는 이미 만료)되고 refresh token 은
+# 자동 갱신 대상: access token 이 5분 안에 만료(또는 이미 만료)되고 refresh token 은
 # 살아 있는, 어느 풀도 쓰지 않는 계정 번호. refresh 가 죽은 계정은 doctor 로 살릴 수
 # 없으므로 빼야 매시 헛도는 호출이 안 생김 — 만료 시각이 지났거나, 갱신이 거절돼
 # refresh-dead 기록(refresh_revoked)이 남은 토큰. refreshTokenExpiresAt 이 없는 옛 자격증명은 시도.
@@ -2845,7 +2845,7 @@ auto_refresh_targets() {
         cred=$(read_account_credentials "$n" "$email")
         [[ -n "${cred//[[:space:]]/}" ]] || continue
         access_ms=$(creds_expires_at "$cred")
-        (( access_ms > now_ms + 600000 )) && continue
+        (( access_ms > now_ms + 300000 )) && continue
         refresh_ms=$(creds_refresh_expires_at "$cred")
         (( refresh_ms > 0 && refresh_ms <= now_ms )) && continue
         refresh_revoked "$cred" && continue
@@ -3751,7 +3751,8 @@ perform_switch() {
 # (~/.claude)은 건드리지 않는다.
 #
 # doctor 는 계정·정책 API 를 조회하면서 토큰을 갱신하고 모델은 부르지 않음 — 5h 창도
-# MTD 과금도 없음(Claude Code 2.1.312 실측). 문서화된 동작이 아니라 버전이 바뀌면
+# MTD 과금도 없음(Claude Code 2.1.312 실측, 2.1.355 에서도 확인: 만료 직전 3초 만에 갱신).
+# 만료가 가까울 때만 갱신한다 — 9분 남았을 때는 하지 않았다(2026-12-22). 그래서 5분 안쪽만 시도한다. 문서화된 동작이 아니라 버전이 바뀌면
 # 사라질 수 있음 — 그때는 「토큰이 갱신되지 않음」 실패로 드러남(조용히 틀리지 않음).
 # 터칭 모드는 5h 창 시작이 목적이라 `claude -p` 로 모델 호출.
 #
@@ -3760,7 +3761,7 @@ perform_switch() {
 # 갱신이 다른 쪽을 무효로 만든다).
 #
 # 비용: 일반 모드는 없음. 터칭 모드는 계정마다 Haiku 호출 한 번("ok")으로 5h 창 시작.
-# 제외: 풀이 지금 쓰는 계정(Claude Code 가 관리), 백업 없는 계정, 아직 10분 이상
+# 제외: 풀이 지금 쓰는 계정(Claude Code 가 관리), 백업 없는 계정, 아직 5분 이상
 # 유효한 토큰(터칭 모드 제외). 인자로 번호를 주면 그 계정만.
 # 캐시 기준으로 지금 포화인가(5h 또는 7d 가 100%). 리셋 시각이 지났으면
 # 그 창은 이미 롤오버된 것이므로 0 으로 본다 — gather_all_usage 의 보정과 같은 규칙.
@@ -3840,7 +3841,7 @@ cmd_refresh() {
         old_exp=$(jq -r '.claudeAiOauth.expiresAt // 0' <<<"$creds" 2>/dev/null || echo 0)
         # 터칭 모드(cold 예열)는 토큰이 멀쩡해도 건드린다 — 목적이 갱신이 아니라
         # claude 를 한 번 돌려 5h 창을 시작하는 것이다.
-        if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" != 1 ]] && (( old_exp > now_ms + 600000 )); then
+        if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" != 1 ]] && (( old_exp > now_ms + 300000 )); then
             echo "  Account-$n  아직 유효 — 건너뜀"; skip=$((skip+1)); continue
         fi
         if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" == 1 ]] && cache_saturated "$n"; then
