@@ -1,0 +1,80 @@
+# 매분 점검(cmd_tick_pool)을 처음부터 끝까지 — 가짜 API·키체인으로 계정 셋을 돌린다.
+E="$WORK/e2e"; mkdir -p "$E/kc" "$E/usage" "$BACKUP_DIR/configs" "$BACKUP_DIR/credentials" "$HOME/.claude"
+cat > "$WORK/bin/security" <<S
+#!/bin/bash
+cmd=\$1; shift; s="" w=""
+while [ \$# -gt 0 ]; do case "\$1" in -s) s=\$2; shift 2;; -a) shift 2;; -w) if [ "\$cmd" = add-generic-password ]; then w=\$2; shift 2; else shift; fi;; *) shift;; esac; done
+f="$E/kc/\$(printf '%s' "\$s" | shasum | cut -c1-20)"
+case "\$cmd" in add-generic-password) printf '%s' "\$w" > "\$f";; find-generic-password) [ -f "\$f" ] && cat "\$f" && echo || exit 44;; delete-generic-password) rm -f "\$f";; esac
+S
+# 가짜 API: 토큰 T<번호> → usage/<번호> 파일(「7d리셋까지초 7d% 남은권 권끝까지초」, 429 면 그 낱말)로 답한다.
+cat > "$WORK/bin/curl" <<'C'
+#!/bin/bash
+E="$CC_E2E"; out="" hdr="" fmt="" auth="" url="" k=0
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; -D) hdr=$2; shift 2;; -w) fmt=$2; shift 2;; -H) case "$2" in Authorization*) auth=$2;; esac; shift 2;; -K) k=1; shift 2;; -m|--max-time|-X|--data) shift 2;; http*) url=$1; shift;; *) shift;; esac; done
+if [ $k = 1 ]; then in=$(cat); auth=$(grep -o 'Bearer [^"]*' <<<"$in"); url=$(grep -o 'https[^"]*' <<<"$in"); fi
+n=${auth##*Bearer T}; echo "$n ${url##*/}" >> "$E/calls"; code=200
+iso() { date -u -r $(( $(date +%s) + $1 )) '+%Y-%m-%dT%H:%M:%S.123456+00:00'; }
+case "$url" in
+  *profile*) body="{\"account\":{\"uuid\":\"U$n\"},\"organization\":{\"uuid\":\"O$n\"}}";;
+  *reset_rate_limits*) read -r nat pct left ends < "$E/usage/$n"; if [ "$left" -gt 0 ]; then echo "$nat 0 0 $ends" > "$E/usage/$n"; body='{"result":"reset","resets_left":0}'; else body='{"result":"already_used"}'; fi;;
+  *usage*) read -r nat pct left ends < "$E/usage/$n"
+     if [ "$nat" = 429 ]; then code=429; body='{"error":{"type":"rate_limit_error"}}'
+     else body="{\"five_hour\":null,\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
+esac
+[ -n "$hdr" ] && : > "$hdr"; if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
+[ -n "$fmt" ] && printf '%s' "$code"; exit 0
+C
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/osascript"; cp "$WORK/bin/osascript" "$WORK/bin/terminal-notifier"; cp "$WORK/bin/osascript" "$WORK/bin/claude"
+chmod +x "$WORK"/bin/*; hash -r; export CC_E2E="$E"
+H=3600
+tok() { local x=$(( ($(date +%s)+20000)*1000 )); echo "{\"claudeAiOauth\":{\"accessToken\":\"T$1\",\"refreshToken\":\"R$1\",\"expiresAt\":$x,\"refreshTokenExpiresAt\":$(( x + 2000000000 ))}}"; }
+cfg() { echo "{\"oauthAccount\":{\"emailAddress\":\"a$1@x\",\"accountUuid\":\"U$1\",\"organizationUuid\":\"O$1\",\"organizationName\":\"o$1\"}}"; }
+setup() { # 지금계정 — 세 계정(1·2·3)을 새로 깐다
+    /usr/bin/find "$USAGE_CACHE_DIR" "$RESET_GRANT_DIR" "$E/kc" "$BACKUP_DIR/five-hour" -type f -delete 2>/dev/null
+    rm -f "$BACKUP_DIR"/emergency-* "$BACKUP_DIR/reset-claims.log" "$OWNER_CACHE_FILE" "$E/calls"
+    echo "{\"accounts\":{\"1\":{\"email\":\"a1@x\",\"uuid\":\"U1\",\"organizationUuid\":\"O1\",\"handicap\":${HC1:-0}},\"2\":{\"email\":\"a2@x\",\"uuid\":\"U2\",\"organizationUuid\":\"O2\"},\"3\":{\"email\":\"a3@x\",\"uuid\":\"U3\",\"organizationUuid\":\"O3\"}},\"sequence\":[1,2,3],\"activeAccountNumber\":$1}" > "$SEQUENCE_FILE"
+    mkdir -p "$BACKUP_DIR/five-hour"
+    local n; for n in 1 2 3; do cfg $n > "$BACKUP_DIR/configs/.claude-config-$n-a$n@x.json"; write_account_credentials $n a$n@x "$(tok $n)"; date +%s > "$BACKUP_DIR/five-hour/none-$n-a$n@x"; done
+    cfg $1 > "$HOME/.claude.json"; cp "$HOME/.claude.json" "$HOME/.claude/.claude.json" 2>/dev/null
+    "$WORK/bin/security" add-generic-password -s "Claude Code-credentials" -a "$USER" -w "$(tok $1)"
+}
+u() { echo "$2 $3 $4 $5" > "$E/usage/$1"; }   # 번호 리셋까지초 7d% 남은권 권끝까지초
+tick() { ( CCSWITCH_SWEEP_MINUTE=$(( (10#$(date +%M) + 30) % 60 )) cmd_tick_pool ) > "$E/log" 2>&1; }
+cur() { identify_current_account; }
+
+setup 1; u 1 $((100*H)) 99 1 $((72*H)); u 2 $((100*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "차면(99%) 옮기지 않고 초기화권을 쓴다 — 그대로 1번" 1 "$(cur)"
+is "정말 썼다(남은 권)" "$((100*H)) 0 0 $((72*H))" "$(cat "$E/usage/1")"
+yes "쓴 기록을 남긴다" grep -q '♻️ Account-1' "$BACKUP_DIR/reset-claims.log"
+tick
+is "다음 분에는 다시 쓰지 않는다" 1 "$(grep -c reset_rate_limits "$E/calls")"
+
+setup 1; u 1 $((100*H)) 60 1 $((72*H)); u 2 $((100*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "안 찼으면 아무 일도 없다" "1 " "$(cur) $(grep reset_rate "$E/calls")"
+
+setup 1; u 1 $((100*H)) 99 0 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "권이 없는데 차면 리셋이 이른 2번으로 옮긴다" 2 "$(cur)"
+
+setup 1; u 1 $((19*H)) 99 1 $((72*H)); u 2 $((100*H)) 5 1 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "19시간 뒤 저절로 리셋될 1번의 권은 아끼고 2번으로 옮긴다" "2 " "$(cur) $(grep reset_rate "$E/calls")"
+yes "아낀다고 말한다" grep -q "keeping Account-1's reset grant" "$E/log"
+
+setup 1; u 1 $((19*H)) 99 1 $((72*H)); u 2 $((100*H)) 100 0 $((72*H)); u 3 $((120*H)) 100 0 $((72*H)); tick
+is "다른 계정이 다 찼으면 아끼지 않고 쓴다" "1 1" "$(cur) $(grep -c reset_rate_limits "$E/calls")"
+
+HC1=20 setup 1; u 1 $((100*H)) 80 1 $((72*H)); u 2 $((100*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "handicap 20 은 80% 에서 권을 쓴다" "1 1" "$(cur) $(grep -c reset_rate_limits "$E/calls")"
+HC1=20 setup 1; u 1 $((100*H)) 80 0 $((72*H)); u 2 $((100*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "handicap 20 은 권이 없으면 80% 에서 떠난다" 2 "$(cur)"
+
+setup 1; u 1 $((100*H)) 30 1 $((72*H)); u 2 $((100*H)) 40 1 $((20*60)); u 3 $((120*H)) 0 1 $((20*60))
+for n in 2 3; do ( fetch_account_utilization $n a$n@x ) >/dev/null 2>&1; done; tick
+is "쉬는 2번(40%)의 권이 20분 뒤 끝나면 쓴다. 0% 인 3번에는 안 쓴다" "2 " "$(grep reset_rate "$E/calls" | cut -d' ' -f1 | tr '\n' ' ')"
+
+setup 1; echo 429 > "$E/usage/1"; u 2 $((100*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H))
+echo "0 50 0 $(( $(date +%s) + 100*H )) false 0 0" > "$USAGE_CACHE_DIR/account-1"; tick
+is "방금 본 계정이 한 번 429 면 조용하다" "1 " "$(cur) $(cat "$E/log")"
+touch -t "$(date -v-20M '+%Y%m%d%H%M')" "$USAGE_CACHE_DIR/account-1"; tick
+yes "20분째 못 보고 있으면 말한다" grep -q 'Emergency check blind: no usage reading' "$E/log"
+for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E
