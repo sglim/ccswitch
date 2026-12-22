@@ -122,7 +122,7 @@ sat_emoji() {
 # 캐시가 5분 넘게 안 바뀌었으면(점검 에이전트가 멈춘 것) 끝에 「· N분 전」을 붙인다 — 조용히 옛 값을 보이지 않게.
 if (( TMUX_MODE )); then
     cache="$CACHE_DIR/account-$active_num"
-    [[ -n "$active_num" && -f "$cache" ]] || { echo "ccswitch ?"; exit 0; }
+    [[ -n "$active_num" && -s "$cache" ]] || { echo "ccswitch ?"; exit 0; }
     read -r f s f_r s_r _ _ fbl < "$cache"
     read -r f s fbl <<< "$(apply_rollover "${f:-0}" "${s:-0}" "${f_r:-0}" "${s_r:-0}" "${fbl:-}" "$now")"
     read -r c_fg c_ok c_warn c_crit <<< "$(tmux display -p '#{@thm_fg} #{@thm_blue} #{@thm_mauve} #{@thm_red}' 2>/dev/null)" || true
@@ -160,7 +160,7 @@ if (( TMUX_MODE )); then
     sum=0 n=0 cur="" mt_max=0 soon=0
     for num in $(jq -r '.accounts | keys[]' "$SEQUENCE_FILE"); do
         cf="$CACHE_DIR/account-$num"
-        [[ -f "$cf" ]] || continue
+        [[ -s "$cf" ]] || continue
         read -r af as af_r as_r _ _ afbl < "$cf"
         read -r af as afbl <<< "$(apply_rollover "${af:-0}" "${as:-0}" "${af_r:-0}" "${as_r:-0}" "${afbl:-}" "$now")"
         [[ "$as" =~ ^[0-9]+$ ]] || continue
@@ -232,7 +232,7 @@ if (( TMUX_MODE )); then
 fi
 
 # ============ Menu-bar header (always one line) ============
-if [[ -n "$active_num" && -f "$CACHE_DIR/account-$active_num" ]]; then
+if [[ -n "$active_num" && -s "$CACHE_DIR/account-$active_num" ]]; then
     read -r f s f_r s_r ext_en ext_u fbl < "$CACHE_DIR/account-$active_num"
     read -r f s fbl <<< "$(apply_rollover "${f:-0}" "${s:-0}" "${f_r:-0}" "${s_r:-0}" "${fbl:-}" "$now")"
     emoji=$(sat_emoji "$f" "$s")
@@ -270,7 +270,7 @@ while read -r num; do
     cache="$CACHE_DIR/account-$num"
     if [[ "$num" == "$active_num" ]]; then prefix="●"; else prefix=" "; fi
 
-    if [[ -f "$cache" ]]; then
+    if [[ -s "$cache" ]]; then
         # Cache may have 4 fields (legacy) or 6 fields. Trailing fields just
         # come back empty; that's fine.
         read -r five seven five_r seven_r ext_en ext_u fbl < "$cache"

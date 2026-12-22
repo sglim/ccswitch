@@ -2934,13 +2934,29 @@ auto_refresh_targets() {
 # 늦추지 않으면서 다음 분 sweep 이 캐시 추정치 대신 실측으로 고르게.
 # 시간은 AUTO_REFRESH_BUDGET 으로 제한(넘기면 sweep 분 tick 이 건너뛰어짐).
 # CCSWITCH_AUTO_REFRESH=0 이면 끔.
+# 매시 <분> 에 한 번 할 일을 지금 할 때인가. 할 때면 한 것으로 적는다. 그 분을 놓쳤으면 10분 안에 메운다 — tick 이 60초를
+# 넘기면 launchd 가 다음 분을 건너뛰어, 정기 점검이 통째로 빠졌다(2026-12-22 m1: 48시간 가운데 열 번).
+hourly_due() { # <이름> <분>
+    local f="$BACKUP_DIR/hourly-$1" now late slot last=0
+    now=$(date +%s)
+    late=$(( (10#$(fmt_epoch "$now" '+%M') - $2 + 60) % 60 ))   # now 와 같은 순간의 분으로 — 따로 물으면 분이 바뀔 수 있다
+    slot=$(( now - now % 60 - late * 60 ))   # 이번에 할 차례였던 분의 시작
+    [[ -f "$f" ]] && { read -r last < "$f" || true; }
+    [[ "$last" =~ ^[0-9]+$ ]] || last=0
+    (( last < slot )) || return 1
+    # 처음(기록 없음)에는 그 분에만 한다.
+    (( late == 0 || ( late < 10 && last > 0 ) )) || return 1
+    echo "$now" > "$f"
+}
+
 cmd_tick() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
-    local p targets refresh_now=0
-    if [[ "${CCSWITCH_AUTO_REFRESH:-1}" != 0 ]] \
-        && (( 10#$(date +%M) == ($(sweep_minute) + 59) % 60 )); then
+    local p targets refresh_now=0 began=$SECONDS left
+    if [[ "${CCSWITCH_AUTO_REFRESH:-1}" != 0 ]] && hourly_due refresh $(( ($(sweep_minute) + 59) % 60 )); then
         refresh_now=1
     fi
+    SWEEP_DUE=0
+    if hourly_due sweep "$(sweep_minute)"; then SWEEP_DUE=1; fi
     for p in $(pool_names); do
         # Windows: 지금 계정 토큰을 매분 백업 칸에 옮긴다. 정기 sweep(한 시간)에서만 하면 그 사이
         # Claude Code 가 회전한 refresh token 이 /login 등으로 live 에서 사라질 때 백업 칸에는 이미
@@ -2962,12 +2978,16 @@ cmd_tick() {
     # 텔레그램 다시 로그인(hub 맥만): 정기 분에 모든 맥의 만료 임박 로그인 링크를 보내고, 매분 답장을 읽는다.
     # 다른 맥은 hub 가 ssh 로 부른다 — 봇·설정·tick 이 없어도 된다.
     if tg_is_hub; then
-        if (( 10#$(date +%M) == $(sweep_minute) )); then relogin_tg_scan || true; fi
+        if (( SWEEP_DUE )); then relogin_tg_scan || true; fi
         reset_claims_forward "$(tg_name)" || true
         # 35초 기다린다 — tick(매분) 안에서 답장을 거의 바로 받게(20초일 땐 결과가 최대 40초 늦어
         # 「응답이 없다」로 보였다, 2026-11-30). tick 이 60초를 넘기면 launchd 가 한 번 건너뛴다.
         # curl 이 40초에 끊으므로(tg_api) 그보다 짧게 — 같으면 답장 없는 분마다 「timed out」이 찍힌다.
-        relogin_tg_poll 35 || true
+        # 앞에서 오래 걸렸으면(자동 갱신·정기 점검) 그만큼 짧게 기다려 다음 분을 건너뛰지 않게 한다.
+        left=$(( 52 - (SECONDS - began) ))
+        (( left <= 35 )) || left=35
+        (( left >= 1 )) || left=1
+        relogin_tg_poll "$left" || true
     fi
     # Windows: 쉬는 계정의 만료된 토큰을 30분마다 갱신한다(맥에서 따로 돌리는 --refresh 와 같은 일).
     # 별도 예약 작업이 아니라 tick 안에서 부른다 — 작업 스케줄러가 tick 을 겹쳐 돌리지 않으므로
@@ -3207,12 +3227,13 @@ cmd_tick_pool() {
         fi
     done
 
-    # Hourly cadence: only act on this machine's sweep minute.
-    local sweep
-    sweep=$(sweep_minute)
-    if (( 10#$minute == sweep )); then
-        cmd_switch_lowest
+    # Hourly cadence. cmd_tick 이 정해 준다(놓친 분을 메우는 것까지). 풀 하나만 직접 부르면 분으로 본다.
+    if [[ -n "${SWEEP_DUE:-}" ]]; then
+        (( SWEEP_DUE )) || return 0
+    else
+        (( 10#$minute == $(sweep_minute) )) || return 0
     fi
+    cmd_switch_lowest
     return 0
 }
 
@@ -4690,10 +4711,16 @@ reset_claims_forward() {
     else
         lines=$(relogin_tg_on "$host" --reset-claims-new </dev/null 2>/dev/null) || return 0
     fi
+    # 부르는 순간 「알림」 으로 표시되므로, 못 보낸 것은 적어 두었다가 다음 분에 다시 보낸다.
+    local queue="$BACKUP_DIR/reset-claims.unsent" waiting="" unsent=""
+    [[ -s "$queue" ]] && waiting=$(cat "$queue")
+    [[ -n "$waiting$lines" ]] || return 0
+    [[ -n "$lines" ]] && lines=$(sed "s/^/[$name] /" <<<"$lines")
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
-        tg_send "[$name] $line" >/dev/null || true
-    done <<<"$lines"
+        tg_send "$line" >/dev/null || unsent+="$line"$'\n'
+    done <<<"$waiting"$'\n'"$lines"
+    printf '%s' "$unsent" > "$queue"
 }
 
 # hub 에서만: 텔레그램 답장을 읽어 코드를 그 맥의 기다리는 로그인에 넣는다.
@@ -4855,14 +4882,21 @@ cron_entry_line() {
 }
 
 # Read current user's crontab; tolerate "no crontab" exit status under set -e.
+# 「없음」 과 「못 읽음」 을 가른다 — 못 읽은 것을 빈 것으로 보면, 다시 쓸 때 남의 줄까지 사라진다.
 cron_list_current() {
-    crontab -l 2>/dev/null || true
+    local out
+    if out=$(crontab -l 2>&1); then
+        [[ -z "$out" ]] || printf '%s\n' "$out"
+    elif [[ "$out" != *"no crontab for"* ]]; then
+        echo "Error: crontab 을 읽지 못했다(${out:-까닭 모름}) — 다른 줄을 잃지 않게 그만둔다." >&2
+        return 1
+    fi
 }
 
 cmd_cron_install() {
     local new_entry existing current_entry
     new_entry=$(cron_entry_line)
-    existing=$(cron_list_current)
+    existing=$(cron_list_current) || exit 1
     current_entry=$(printf '%s\n' "$existing" | grep -F "$CRON_MARKER" || true)
 
     if [[ -n "$current_entry" ]]; then
@@ -5198,13 +5232,14 @@ cmd_agent_remove() {
 # --- /LaunchAgent -----------------------------------------------------------
 
 cmd_cron_remove() {
-    if ! cron_list_current | grep -Fq "$CRON_MARKER"; then
+    local existing filtered
+    existing=$(cron_list_current) || exit 1
+    if ! grep -Fq "$CRON_MARKER" <<<"$existing"; then
         echo "No ccswitch cron entry found."
         exit 0
     fi
 
-    local filtered
-    filtered=$(cron_list_current | grep -Fv "$CRON_MARKER" || true)
+    filtered=$(grep -Fv "$CRON_MARKER" <<<"$existing" || true)
 
     if [[ -z "$filtered" ]]; then
         crontab -r 2>/dev/null || true
