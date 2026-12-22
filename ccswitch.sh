@@ -637,21 +637,30 @@ resolve_account_identifier() {
 }
 
 # Safe JSON write with validation
+# 빈 내용도 거른다(jq . 는 빈 입력을 통과시킨다 — 2026-11-30 에 sequence.json 이 1바이트가 됐다). tick 은 ( … ) || true 안이라
+# set -e 가 꺼져 있으므로 단계마다 실패를 본다.
 write_json() {
     local file="$1"
     local content="$2"
     local temp_file
-    temp_file=$(mktemp "${file}.XXXXXX")
-    
-    echo "$content" > "$temp_file"
-    if ! jq . "$temp_file" >/dev/null 2>&1; then
+    temp_file=$(mktemp "${file}.XXXXXX") || return 1
+
+    if ! echo "$content" > "$temp_file" || ! jq -e . "$temp_file" >/dev/null 2>&1; then
         rm -f "$temp_file"
         echo "Error: Generated invalid JSON"
         return 1
     fi
-    
-    mv "$temp_file" "$file"
-    chmod 600 "$file"
+
+    chmod 600 "$temp_file" && mv -f "$temp_file" "$file" || { rm -f "$temp_file"; return 1; }
+}
+
+# 비밀이 든 파일을 통째로 바꿔 쓴다 — 쓰다 끊기거나 디스크가 차도 옛것이 남는다.
+write_private_file() {
+    local t
+    t=$(mktemp "$1.XXXXXX") || return 1
+    chmod 600 "$t" && printf '%s\n' "$2" > "$t" && mv -f "$t" "$1" && return 0
+    rm -f "$t"
+    return 1
 }
 
 # Check Bash version (3.2+ required — macOS 기본 /bin/bash 가 3.2)
@@ -762,6 +771,11 @@ live_login_expired() {
     refresh_expired "$creds"
 }
 
+# 앞의 것이 뒤의 것보다 새 토큰인가. Claude Code 가 비운 자격증명(refresh token 이 빈 값)은 새것으로 치지 않는다.
+creds_newer() {
+    [[ -n "$(jq -r '.claudeAiOauth.refreshToken // ""' <<<"$1" 2>/dev/null)" ]] && (( $(creds_expires_at "$1") > $(creds_expires_at "$2") ))
+}
+
 creds_expires_at() {
     local e
     e=$(jq -r '.claudeAiOauth.expiresAt // 0' <<<"$1" 2>/dev/null || echo 0)
@@ -869,14 +883,15 @@ read_live_credentials_of() {
 #   아니면 그 풀 설정 파일이 가리키는 계정 칸에, 그 칸보다 새 토큰일 때만 쓴다.
 #   주인을 알아냈는데 등록된 계정이 아니면 쓰지 않는다 — 설정 파일이 가리키는 남의 칸을 덮어 그 계정 로그인까지 잃는다.
 #   그래도 못 쓰면 BACKUP_UNSAVED 에 남긴다. 1 = 그 칸에 더 새 토큰이 있다(옛것으로 보인다). 2 = 맡을 칸이 없는데 전환이
-#   덮어쓸 저장소에 살아 있다 — 덮으면 그 로그인을 잃는다. perform_switch 는 2 에서 멈추고, --pool-remove 는 둘 다에서 멈춘다.
+#   덮어쓸 저장소에 살아 있다 — 덮으면 그 로그인을 잃는다. 3 = 칸은 알지만 쓰지 못했다(디스크·키체인). perform_switch 는 2·3 에서, --pool-remove 는 모두에서 멈춘다.
 BACKUP_UNSAVED=0
 backup_live_credentials() {
     local src creds uuid org slot email old rt n
     BACKUP_UNSAVED=0
     for src in $(live_credential_sources); do
         creds=$(read_live_store "$src")
-        [[ -n "${creds//[[:space:]]/}" ]] || continue
+        # refresh 가 거절되면 Claude Code 가 토큰을 빈 값으로 비워 둔다. 그것으로 칸의 멀쩡한 토큰을 덮지 않는다.
+        [[ -n "$(jq -r '.claudeAiOauth.refreshToken // ""' <<<"$creds" 2>/dev/null)" ]] || continue
         IFS=$'\t' read -r uuid org < <(creds_owner "$creds"; echo) || true
         slot=""
         if [[ -n "$uuid" ]]; then
@@ -903,7 +918,7 @@ backup_live_credentials() {
                 old=$(read_account_credentials "$slot" "$email")
                 if (( $(creds_expires_at "$creds") > $(creds_expires_at "$old") )); then
                     echo "  [$src] 토큰 주인 확인 불가(만료) — 설정 파일 기준 Account-$slot 칸에 백업" >&2
-                    write_account_credentials "$slot" "$email" "$creds"
+                    write_account_credentials "$slot" "$email" "$creds" || BACKUP_UNSAVED=3
                     continue
                 fi
             fi
@@ -920,7 +935,7 @@ backup_live_credentials() {
         if (( $(creds_expires_at "$creds") < $(creds_expires_at "$old") )); then
             continue
         fi
-        write_account_credentials "$slot" "$email" "$creds"
+        write_account_credentials "$slot" "$email" "$creds" || BACKUP_UNSAVED=3
     done
 }
 
@@ -1088,9 +1103,17 @@ read_account_credentials() {
             local keychain_result
             keychain_result=$(security find-generic-password -s "Claude Code-Account-${account_num}-${email}" -w 2>/dev/null || true)
             if [[ -n "$keychain_result" ]]; then
-                # Opportunistically mirror to file so cron can read later.
-                if printf '%s' "$keychain_result" > "$cred_file" 2>/dev/null; then
-                    chmod 600 "$cred_file" 2>/dev/null || true
+                # 파일에도 비춰 둔다(cron·ssh 는 키체인을 못 읽는다). 단 파일이 더 새것이면 키체인이 잠긴 세션이
+                # 파일에만 저장한 토큰이다 — 옛 키체인 값으로 덮으면 그 로그인을 잃는다. 거꾸로 키체인에 옮긴다.
+                local mirror=""
+                [[ -f "$cred_file" ]] && mirror=$(cat "$cred_file" 2>/dev/null || true)
+                if [[ "$mirror" != "$keychain_result" ]]; then
+                    if creds_newer "$mirror" "$keychain_result"; then
+                        security add-generic-password -U -s "Claude Code-Account-${account_num}-${email}" -a "$USER" -w "$mirror" 2>/dev/null || true
+                        keychain_result="$mirror"
+                    else
+                        write_private_file "$cred_file" "$keychain_result" 2>/dev/null || true
+                    fi
                 fi
                 echo "$keychain_result"
                 return
@@ -1124,15 +1147,18 @@ write_account_credentials() {
 
     case "$platform" in
         macos)
-            security add-generic-password -U -s "Claude Code-Account-${account_num}-${email}" -a "$USER" -w "$credentials" 2>/dev/null
-            local cred_file="$BACKUP_DIR/credentials/.claude-credentials-${account_num}-${email}.json"
-            printf '%s' "$credentials" > "$cred_file"
-            chmod 600 "$cred_file"
+            # 둘 중 하나에만 남아도 잃지 않는다. 키체인이 잠긴 세션(ssh)은 파일에만 쓰고, 다음에 읽을 때 키체인으로 옮긴다.
+            local cred_file="$BACKUP_DIR/credentials/.claude-credentials-${account_num}-${email}.json" kept=0
+            security add-generic-password -U -s "Claude Code-Account-${account_num}-${email}" -a "$USER" -w "$credentials" 2>/dev/null && kept=1
+            write_private_file "$cred_file" "$credentials" && kept=1
+            if (( kept == 0 )); then
+                echo "$(date '+%F %T') 오류: Account-$account_num 의 토큰을 키체인에도 파일에도 쓰지 못했다" >&2
+                return 1
+            fi
             ;;
         linux|wsl)
             local cred_file="$BACKUP_DIR/credentials/.claude-credentials-${account_num}-${email}.json"
-            printf '%s' "$credentials" > "$cred_file"
-            chmod 600 "$cred_file"
+            write_private_file "$cred_file" "$credentials" || return 1
             ;;
     esac
 }
@@ -1158,8 +1184,7 @@ write_account_config() {
     local config="$3"
     local config_file="$BACKUP_DIR/configs/.claude-config-${account_num}-${email}.json"
     
-    echo "$config" > "$config_file"
-    chmod 600 "$config_file"
+    write_private_file "$config_file" "$config"
 }
 
 # Initialize sequence.json if it doesn't exist
@@ -1383,6 +1408,8 @@ claim_reset_grant() {
 # <<<"$data" 로 부른다(warm_cold_targets 와 같다).
 claim_due_reset_grants() {
     local mode="$1" data rows="" row num email five seven handicap adjusted status rest usable=0
+    # 첫 계정이 로그인 만료·백업 없음이면 아래에서 reset_grant_due 를 부르지 않는다 — 비워 두지 않으면 set -u 로 정기 전환이 죽는다.
+    RESET_HOLD_AT=""
     data=$(cat)
     # 옮길 곳(차지도 상한에 닿지도 않은 계정)이 있나 — 없으면 권을 아끼지 않는다.
     while IFS=$'\x1f' read -r num email five seven handicap adjusted status rest; do
@@ -2512,8 +2539,8 @@ cmd_list() {
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$active_account_num" && -n "$current_org_uuid" ]]; then
-        active_account_num=$(jq -r --arg ou "$current_org_uuid" \
-            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou) | .key' \
+        active_account_num=$(jq -r --arg uuid "$current_account_uuid" --arg ou "$current_org_uuid" \
+            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou and ($uuid == "" or (.value.uuid // "") == "")) | .key' \
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$active_account_num" && -n "$current_email" ]]; then
@@ -2607,8 +2634,8 @@ cmd_switch() {
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$active_account" && -n "$current_org_uuid" ]]; then
-        active_account=$(jq -r --arg ou "$current_org_uuid" \
-            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou) | .key' \
+        active_account=$(jq -r --arg uuid "$current_account_uuid" --arg ou "$current_org_uuid" \
+            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou and ($uuid == "" or (.value.uuid // "") == "")) | .key' \
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
 
@@ -2710,8 +2737,8 @@ identify_current_account() {
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$current_account" && -n "$current_org_uuid" ]]; then
-        current_account=$(jq -r --arg ou "$current_org_uuid" \
-            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou) | .key' \
+        current_account=$(jq -r --arg uuid "$current_account_uuid" --arg ou "$current_org_uuid" \
+            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou and ($uuid == "" or (.value.uuid // "") == "")) | .key' \
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     echo "$current_account"
@@ -3670,6 +3697,12 @@ perform_switch() {
         exit 1
     fi
 
+    # 이 계정을 갱신하는 중이면 끝나기를 기다린다 — 칸의 토큰이 곧 무효가 된다.
+    if ! acct_lock "$target_account" 60; then
+        echo "Error: Account-$target_account 의 토큰을 다른 프로세스가 갱신하는 중이라 전환하지 않는다 — 잠시 뒤 다시 한다."
+        exit 1
+    fi
+
     local target_email
     target_email=$(jq -r --arg num "$target_account" '.accounts[$num].email' "$SEQUENCE_FILE")
 
@@ -3685,8 +3718,8 @@ perform_switch() {
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$current_account" && -n "$current_org_uuid" ]]; then
-        current_account=$(jq -r --arg ou "$current_org_uuid" \
-            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou) | .key' \
+        current_account=$(jq -r --arg uuid "$current_account_uuid" --arg ou "$current_org_uuid" \
+            '.accounts | to_entries[] | select((.value.organizationUuid // "") == $ou and ($uuid == "" or (.value.uuid // "") == "")) | .key' \
             "$SEQUENCE_FILE" 2>/dev/null | head -n1)
     fi
     if [[ -z "$current_account" && "$POOL" == "default" ]]; then
@@ -3702,6 +3735,10 @@ perform_switch() {
     current_config=$(cat "$config_path")
 
     backup_live_credentials
+    if (( BACKUP_UNSAVED == 3 )); then
+        echo "Error: 지금 로그인을 백업하지 못해 전환하지 않는다 — 디스크 여유와 키체인을 확인한다."
+        exit 1
+    fi
     if (( BACKUP_UNSAVED == 2 )); then
         echo "Error: 지금 로그인된 계정(${current_email:-모름})이 ccswitch 에 없어 전환하지 않는다 — 전환하면 그 로그인을 잃는다."
         echo "  → 계속 쓸 계정이면: $0 --add-account"
@@ -3737,12 +3774,10 @@ perform_switch() {
         fi
     fi
 
-    # Step 3: Activate target account
-    write_credentials "$target_creds"
-    
+    # live 를 건드리기 전에 쓸 것을 모두 만들어 확인한다 — 여기서 멈추면 바뀐 것이 없다.
     # Extract oauthAccount from backup and validate
     local oauth_section
-    oauth_section=$(echo "$target_config" | jq '.oauthAccount' 2>/dev/null)
+    oauth_section=$(echo "$target_config" | jq '.oauthAccount' 2>/dev/null) || oauth_section=""
     if [[ -z "$oauth_section" || "$oauth_section" == "null" ]]; then
         echo "Error: Invalid oauthAccount in backup"
         exit 1
@@ -3761,14 +3796,26 @@ perform_switch() {
     [[ -n "$moves" ]] || moves='{}'
     merged_config=$(jq --argjson oauth "$oauth_section" --argjson moves "$moves" \
         '.oauthAccount = $oauth | .approvedAccountMoves = ($moves + (.approvedAccountMoves // {}))' \
-        "$(get_claude_config_path)" 2>/dev/null)
-    if [[ $? -ne 0 ]]; then
+        "$(get_claude_config_path)" 2>/dev/null) || merged_config=""
+    if [[ -z "$merged_config" ]]; then
         echo "Error: Failed to merge config"
         exit 1
     fi
-    
-    # Use existing safe write_json function
-    write_json "$(get_claude_config_path)" "$merged_config"
+
+    # Step 3: Activate target account. tick 은 ( … ) || true 안이라 set -e 가 꺼져 있다 — 실패를 직접 본다.
+    # 토큰과 설정 가운데 하나만 바뀌면 다음 백업이 남의 칸을 가리키므로, 설정을 못 쓰면 토큰을 되돌린다.
+    local live_before
+    live_before=$(read_live_credential || true)
+    if ! write_credentials "$target_creds"; then
+        echo "Error: 로그인을 바꾸지 못해 전환하지 않았다."
+        exit 1
+    fi
+    if ! write_json "$(get_claude_config_path)" "$merged_config"; then
+        [[ -z "$live_before" ]] || write_credentials "$live_before" || true
+        echo "Error: 설정 파일을 쓰지 못해 전환을 되돌렸다."
+        exit 1
+    fi
+    acct_unlock "$target_account"
     
     # Step 4: Update state
     set_pool_active "$target_account"
@@ -3838,6 +3885,56 @@ cache_saturated() {
     return 1
 }
 
+# 계정 칸 잠금. 갱신(칸의 토큰을 회전시켜 다시 쓰기까지)과 전환(칸을 읽어 live 에 쓰기까지)이 겹치면 세션들이 방금 무효가 된
+# 토큰을 쥐고, access 가 끝나는 때 모두 멈춘다. 같은 프로세스가 다시 잡는 것은 된다. 주인이 죽었거나 3분 넘은 잠금은 치운다.
+acct_lock() { # <번호> [기다릴 초] → 잡으면 0
+    local d="${BACKUP_DIR:?}/lock.account-${1:?}" wait="${2:-0}" start pid
+    start=$(date +%s)
+    while ! /bin/mkdir "$d" 2>/dev/null; do
+        pid=$(cat "$d/pid" 2>/dev/null || true)
+        [[ "$pid" == "$$" ]] && return 0
+        if { [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; } || (( $(date +%s) - $(file_mtime "$d") > 180 )); then
+            rm -rf "$d"
+        elif (( $(date +%s) - start >= wait )); then
+            return 1
+        else
+            sleep 1
+        fi
+        [[ -d "$BACKUP_DIR" ]] || return 1
+    done
+    echo $$ > "$d/pid"
+}
+acct_unlock() {
+    local d="${BACKUP_DIR:?}/lock.account-${1:?}"
+    [[ "$(cat "$d/pid" 2>/dev/null || true)" == "$$" ]] && rm -rf "$d"
+    return 0
+}
+
+# 임시 CLAUDE_CONFIG_DIR 에 든 자격증명(키체인이 되면 키체인, 아니면 파일).
+read_temp_credential() {
+    local v
+    v=$(security find-generic-password -s "$(dir_keychain_service "$1")" -a "$USER" -w 2>/dev/null || true)
+    [[ -z "$v" && -f "$1/.credentials.json" ]] && v=$(cat "$1/.credentials.json")
+    printf '%s' "$v"
+}
+# 임시 폴더와 그 키체인 항목을 지운다. 갱신 폴더(account 파일이 있음)에 칸보다 새 토큰이 남아 있으면 먼저 칸에 담는다 — 갱신한
+# 순간 옛 refresh token 은 죽으므로, 끊긴 갱신(TERM·Ctrl-C·저장 실패)의 새 토큰을 지우면 다시 로그인해야 한다. 못 담으면 남긴다.
+drop_temp_login() {
+    local D="$1" n="" email="" new
+    [[ -n "$D" && -d "$D" ]] || return 0
+    if [[ -f "$D/account" ]]; then
+        read -r n email < "$D/account" || true
+        new=$(read_temp_credential "$D")
+        if [[ -n "$email" && "$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE" 2>/dev/null)" == "$email" ]] \
+           && creds_newer "$new" "$(read_account_credentials "$n" "$email")"; then
+            write_account_credentials "$n" "$email" "$new" || return 1
+            echo "  Account-$n  끊긴 갱신이 받아 둔 새 토큰을 칸에 담았다" >&2
+        fi
+    fi
+    security delete-generic-password -s "$(dir_keychain_service "$D")" -a "$USER" >/dev/null 2>&1 || true
+    rm -rf "$D"
+}
+
 cmd_refresh() {
     [[ -f "$SEQUENCE_FILE" ]] || { echo "Error: No accounts are managed yet"; exit 1; }
     local bin now_ms targets=() active n
@@ -3863,13 +3960,15 @@ cmd_refresh() {
     # 30분마다 도는 --refresh 가 겹치면, 도는 중인 것의 새 토큰을 지워 그 계정의 로그인이 풀린다.
     for stale in "$BACKUP_DIR"/refresh.*; do
         [[ -d "$stale" && -n "$(/usr/bin/find "$stale" -maxdepth 0 -mmin +10 2>/dev/null)" ]] || continue
-        security delete-generic-password -s "$(dir_keychain_service "$stale")" -a "$USER" >/dev/null 2>&1 || true
-        rm -rf "$stale"
+        drop_temp_login "$stale" || true
     done
-    # 이번 실행이 도중에 끊겨도(Ctrl-C 등) 임시 폴더에 토큰이 남지 않게.
+    # 이번 실행이 도중에 끊겨도(Ctrl-C 등) 새 토큰은 칸에 담고, 임시 폴더에는 토큰이 남지 않게.
     REFRESH_TMP=""
-    trap 'if [[ -n "$REFRESH_TMP" ]]; then security delete-generic-password -s "$(dir_keychain_service "$REFRESH_TMP")" -a "$USER" >/dev/null 2>&1; rm -rf "$REFRESH_TMP"; fi' EXIT
+    REFRESH_HELD=""
+    trap 'drop_temp_login "$REFRESH_TMP"; [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"' EXIT
     for n in "${targets[@]}"; do
+        [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"
+        REFRESH_HELD=""
         left=0
         if (( deadline > 0 )); then
             left=$(( deadline - $(date +%s) ))
@@ -3879,6 +3978,16 @@ cmd_refresh() {
         fi
         email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
         if [[ -z "$email" ]]; then echo "  Account-$n  없는 계정 — 건너뜀"; skip=$((skip+1)); continue; fi
+        # 여기서부터 칸에 다시 쓸 때까지 전환이 끼어들지 못하게 잡고, 앞 계정을 갱신하는 사이 전환됐을 수 있으니 다시 본다.
+        if ! acct_lock "$n"; then
+            echo "  Account-$n  다른 갱신이나 전환이 쓰는 중 — 건너뜀"; skip=$((skip+1)); continue
+        fi
+        REFRESH_HELD="$n"
+        active=$(pool_active_accounts)
+        now_ms=$(( $(date +%s) * 1000 ))
+        if [[ "$active" == " " ]]; then
+            echo "  Account-$n  지금 쓰는 계정을 확인하지 못함 — 건너뜀"; skip=$((skip+1)); continue
+        fi
         if [[ "$active" == *" $n "* ]]; then
             echo "  Account-$n  지금 쓰는 계정 — Claude Code 가 직접 갱신하므로 건너뜀"; skip=$((skip+1)); continue
         fi
@@ -3906,7 +4015,9 @@ cmd_refresh() {
         uuid=$(jq -r --arg n "$n" '.accounts[$n].uuid // ""' "$SEQUENCE_FILE")
         org=$(jq -r --arg n "$n" '.accounts[$n].organizationUuid // ""' "$SEQUENCE_FILE")
 
-        D=$(mktemp -d "$BACKUP_DIR/refresh.XXXXXX")
+        # tick 은 set -e 가 꺼진 자리에서 부른다 — 빈 폴더 이름으로 나아가지 않게.
+        D=$(mktemp -d "$BACKUP_DIR/refresh.XXXXXX") || { echo "  Account-$n  ❌ 임시 폴더를 만들지 못함"; fail=$((fail+1)); continue; }
+        echo "$n $email" > "$D/account"
         REFRESH_TMP="$D"
         svc=$(dir_keychain_service "$D")
         cp "$cfgfile" "$D/.claude.json"
@@ -3924,11 +4035,7 @@ cmd_refresh() {
         [[ "${CCSWITCH_REFRESH_TOUCH:-0}" == 1 ]] && run=(-p --model haiku "ok")
         out=$(cd "$D" && perl -e 'alarm shift; exec @ARGV' "$tmo" \
             env CLAUDE_CONFIG_DIR="$D" "$bin" "${run[@]}" </dev/null 2>&1) || rc=$?
-        new=$(security find-generic-password -s "$svc" -a "$USER" -w 2>/dev/null || true)
-        [[ -z "$new" && -f "$D/.credentials.json" ]] && new=$(cat "$D/.credentials.json")
-        security delete-generic-password -s "$svc" -a "$USER" >/dev/null 2>&1 || true
-        rm -rf "$D"
-        REFRESH_TMP=""
+        new=$(read_temp_credential "$D")
 
         new_exp=$(jq -r '.claudeAiOauth.expiresAt // 0' <<<"$new" 2>/dev/null || echo 0)
         [[ "$new_exp" =~ ^[0-9]+$ ]] || new_exp=0
@@ -3947,9 +4054,13 @@ cmd_refresh() {
         fi
         # 주인 조회가 실패(빈 값 — 429·네트워크)해도 저장한다. doctor 는 이 칸의 refresh token
         # 으로 갱신했으므로 주인이 바뀔 수 없고, 갱신 순간 옛 refresh token 은 회전돼 죽는다.
-        # 버리면 그 계정은 /login 후 --add-account 말고는 복구 불가.
-        if (( new_exp > old_exp )) && [[ -z "$owner" || "$owner" == "$uuid"$'\t'"$org" ]]; then
-            write_account_credentials "$n" "$email" "$new"
+        # 버리면 그 계정은 /login 후 --add-account 말고는 복구 불가. uuid 를 적지 않던 때의 옛 칸도 견줄 수 없으니 저장한다.
+        if (( new_exp > old_exp )) && [[ -z "$owner" || -z "$uuid" || "$owner" == "$uuid"$'\t'"$org" ]] \
+           && ! write_account_credentials "$n" "$email" "$new"; then
+            echo "  Account-$n  ❌ 새 토큰을 저장하지 못함 — $D 에 남겨 두고 다음 갱신 때 다시 담는다 ($email)"
+            REFRESH_TMP=""
+            fail=$((fail+1)); continue
+        elif (( new_exp > old_exp )) && [[ -z "$owner" || -z "$uuid" || "$owner" == "$uuid"$'\t'"$org" ]]; then
             note=""
             [[ -z "$owner" ]] && note=" — 주인 확인 실패(조회 불가), 이 칸에 저장함"
             echo "  Account-$n  ✅ 갱신 ($email, 만료 $(fmt_epoch $((new_exp / 1000)) '+%m-%d %H:%M'))$note"
@@ -3976,12 +4087,17 @@ cmd_refresh() {
                 reason="토큰이 갱신되지 않음"
             else
                 reason="갱신된 토큰의 주인이 이 계정이 아님 — 저장 안 함"
+                rm -f "$D/account"   # 치울 때 칸에 담지 않게
             fi
             echo "  Account-$n  ❌ $reason ($email; rc=$rc; ${first:-출력 없음})"
             fail=$((fail+1))
         fi
+        # 칸에 담은 뒤에만 지운다.
+        drop_temp_login "$D" || true
+        REFRESH_TMP=""
         sleep 1
     done
+    [[ -z "$REFRESH_HELD" ]] || acct_unlock "$REFRESH_HELD"
     trap - EXIT
     echo
     if [[ "${CCSWITCH_REFRESH_TOUCH:-0}" == 1 ]]; then
@@ -4003,7 +4119,7 @@ cmd_refresh() {
 # 백업 칸에 쓴다. 세션들이 쓰는 live 로그인은 건드리지 않는다.
 cmd_relogin() {
     [[ -f "$SEQUENCE_FILE" ]] || { echo "Error: No accounts are managed yet"; exit 1; }
-    local n="${1:-}" email uuid org cfgfile bin D svc new rc=0 p stale
+    local n="${1:-}" email uuid org cfgfile bin D new rc=0 p stale
     [[ "$n" =~ ^[0-9]+$ ]] || { echo "Usage: $0 --relogin <num>"; exit 1; }
     email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
     [[ -n "$email" ]] || { echo "Error: Account-$n 은 없는 계정이다."; exit 1; }
@@ -4020,27 +4136,20 @@ cmd_relogin() {
     bin=$(command -v claude || echo "$HOME/.local/bin/claude")
 
     # 이름을 refresh.* 와 가른다 — 30분마다 도는 --refresh 가 찌꺼기로 보고 로그인 도중에 지우지 않게.
+    # 한 시간 넘은 것만 — 다른 터미널의 --relogin·--add-login 이 브라우저 로그인을 기다리는 중일 수 있다.
     for stale in "$BACKUP_DIR"/relogin.*; do
-        [[ -d "$stale" ]] || continue
-        security delete-generic-password -s "$(dir_keychain_service "$stale")" -a "$USER" >/dev/null 2>&1 || true
-        rm -rf "$stale"
+        [[ -d "$stale" && -n "$(/usr/bin/find "$stale" -maxdepth 0 -mmin +60 2>/dev/null)" ]] || continue
+        drop_temp_login "$stale" || true
     done
     D=$(mktemp -d "$BACKUP_DIR/relogin.XXXXXX")
     REFRESH_TMP="$D"
-    trap 'if [[ -n "$REFRESH_TMP" ]]; then security delete-generic-password -s "$(dir_keychain_service "$REFRESH_TMP")" -a "$USER" >/dev/null 2>&1; rm -rf "$REFRESH_TMP"; fi' EXIT
-    svc=$(dir_keychain_service "$D")
+    trap 'drop_temp_login "$REFRESH_TMP"' EXIT
     cp "$cfgfile" "$D/.claude.json"
     chmod 600 "$D/.claude.json"
 
     echo "Account-$n ($email) 로 로그인한다 — 브라우저에서 이 계정으로 들어가야 한다."
     (cd "$D" && env CLAUDE_CONFIG_DIR="$D" "$bin" auth login --email "$email") || rc=$?
-    new=$(security find-generic-password -s "$svc" -a "$USER" -w 2>/dev/null || true)
-    [[ -z "$new" && -f "$D/.credentials.json" ]] && new=$(cat "$D/.credentials.json")
-    security delete-generic-password -s "$svc" -a "$USER" >/dev/null 2>&1 || true
-    rm -rf "$D"
-    REFRESH_TMP=""
-    trap - EXIT
-
+    new=$(read_temp_credential "$D")
     relogin_store "$n" "$email" "$uuid" "$org" "$new" "$rc" || exit 1
 }
 
@@ -4056,7 +4165,7 @@ cmd_add_login() {
     bin=$(command -v claude || echo "$HOME/.local/bin/claude")
     D=$(mktemp -d "$BACKUP_DIR/relogin.XXXXXX")
     REFRESH_TMP="$D"
-    trap 'if [[ -n "$REFRESH_TMP" ]]; then security delete-generic-password -s "$(dir_keychain_service "$REFRESH_TMP")" -a "$USER" >/dev/null 2>&1; rm -rf "$REFRESH_TMP"; fi' EXIT
+    trap 'drop_temp_login "$REFRESH_TMP"' EXIT
     svc=$(dir_keychain_service "$D")
     echo '{}' > "$D/.claude.json"
     chmod 600 "$D/.claude.json"
@@ -4087,7 +4196,7 @@ cmd_add_login() {
         echo "$email 은 이미 등록된 계정이다 — 토큰만 새로 하려면 --relogin <번호>."; exit 1
     fi
     n=$(get_next_account_number)
-    write_account_credentials "$n" "$email" "$new"
+    write_account_credentials "$n" "$email" "$new" || exit 1
     write_account_config "$n" "$email" "$cfg"
     write_json "$SEQUENCE_FILE" "$(jq --arg num "$n" --arg email "$email" --arg uuid "$uuid" --arg ou "$org" --arg on "$oname" \
         --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
@@ -4105,12 +4214,30 @@ relogin_store() {
         echo "❌ 로그인 토큰을 받지 못했다 (rc=$rc)."
         return 1
     fi
-    owner=$(creds_owner "$new")
+    # 프로필 조회는 잠깐 막히기도 한다(429·네트워크) — 방금 한 로그인을 그것 때문에 버리지 않게 몇 번 묻는다.
+    local try
+    for try in 1 2 3 4; do
+        owner=$(creds_owner "$new")
+        [[ -n "$owner" ]] && break
+        sleep $(( try * 2 ))
+    done
+    if [[ -z "$owner" ]]; then
+        echo "❌ 토큰 주인을 확인하지 못했다(프로필 조회 실패) — 저장하지 않았다. 잠시 뒤 다시 로그인한다."
+        return 1
+    fi
     if [[ "$owner" != "$uuid"$'\t'"$org" ]]; then
         echo "❌ 로그인한 계정이 Account-$n ($email) 이 아니다 — 저장하지 않았다. 브라우저에서 계정을 바꿔 다시 한다."
         return 1
     fi
-    write_account_credentials "$n" "$email" "$new"
+    # 도는 갱신이 끝나기를 기다려, 옛 토큰을 갱신한 값이 이 로그인을 덮지 않게 한다. 못 잡아도 저장은 한다.
+    local locked=0
+    acct_lock "$n" 60 && locked=1
+    if ! write_account_credentials "$n" "$email" "$new"; then
+        (( locked == 0 )) || acct_unlock "$n"
+        echo "❌ Account-$n ($email) 의 토큰을 저장하지 못했다 — 디스크와 키체인을 확인하고 다시 로그인한다."
+        return 1
+    fi
+    (( locked == 0 )) || acct_unlock "$n"
     echo "✅ Account-$n ($email) 다시 로그인됨 — 백업 칸에 저장. 지금 세션들은 그대로다."
     # 받은 토큰으로 사용량도 바로 받는다 — 캐시에 들어가 표·picker 가 정각 조회를 기다리지 않는다.
     local u f s fr sr five_txt seven_txt

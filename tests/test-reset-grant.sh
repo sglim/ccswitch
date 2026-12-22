@@ -103,3 +103,9 @@ is "handicap 상한(20 + 80)에 닿으면 고르지 않는다" 6 "$(pick_from_us
 is "모두 권 끝 뒤에 리셋되면 예전처럼 handicap 이 작고 리셋이 이른 쪽" 6 "$(pick_from_usage_data 9 <<<"$R2"$'\n'"$R5"$'\n'"$R6")"
 is "하루 안에 저절로 리셋될 3번은 그보다도 먼저" 3 "$(grant 3 $((now+66*H)); pick_from_usage_data 9 <<<"$R1"$'\n'"$(row 3 - 24 10 34 $((14*H)))"$'\n'"$R6")"
 is "리셋 시각을 모르면 앞당기지 않는다" 6 "$(pick_from_usage_data 9 <<<"$(row 1 - 9 20 29 0)"$'\n'"$R6")"
+
+# 맨 앞 계정이 로그인 만료면 권을 볼 것도 없이 지나간다 — 예전엔 set -u 로 정기 전환이 통째로 죽었다(sglim.github.io 세션이 찾음)
+/usr/bin/find "$RESET_GRANT_DIR" -type f -delete
+for mode in claim simulate; do
+    is "맨 앞 계정이 nobackup 이어도 끝까지 간다($mode)" "0 2" "$( ( unset RESET_HOLD_AT RESET_DUE_WHY; claim_due_reset_grants $mode <<<"$(row 1 - 5 0 5 $((65*H)) nobackup)"$'\n'"$(row 2 - 60 0 60 $((90*H)))"; echo "$? $(wc -l <<<"$RESET_DATA" | tr -d ' ')" ) 2>&1 )"
+done

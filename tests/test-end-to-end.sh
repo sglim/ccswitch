@@ -102,6 +102,11 @@ is "리셋 시각이 같은 계정이 둘이면 쓰지 않는다" 1 "$(cur)"
 blocked 92 12 "깨진 줄"; tick
 is "깨진 줄은 쓰지 않는다" 1 "$(cur)"
 
+# 1번의 로그인이 끝난 채 정기 점검이 온다(권이 하나도 없는 판)
+setup 2; u 1 $((100*H)) 5 0 $((72*H)); u 2 $((100*H)) 60 0 $((72*H)); u 3 $((83*H)) 5 0 $((72*H)); write_account_credentials 1 a1@x ""
+( unset RESET_HOLD_AT RESET_DUE_WHY; CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1
+is "맨 앞 계정의 로그인이 끝났어도 정기 전환이 된다" "3 0" "$(cur) $(grep -c 'unbound' "$E/log")"
+
 # 등록하지 않은 계정(9번)으로 로그인해 둔 것을 전환이 지우지 않는다
 kc() { "$WORK/bin/security" add-generic-password -s "Claude Code-credentials" -a "$USER" -w "$1"; }
 rt() { jq -r .claudeAiOauth.refreshToken; }

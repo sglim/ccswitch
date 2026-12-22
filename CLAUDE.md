@@ -24,7 +24,7 @@ LaunchAgent 는 `StartInterval 60` 으로 매분 `--tick` 을 실행. `cmd_tick`
 
 **TUI**(`cmd_tui`, 인자 없음/`--tui`): 동작은 전부 기존 명령 함수를 **서브셸로** 부른다 — 그 함수들의 `exit 1` 이 TUI 를 죽이지 않게. 사용량은 `CCSWITCH_TUI_INTERVAL`(기본 60초)마다만 받는다(짧게 잡으면 429). bash 3.2 의 `read -t` 는 정수 초만 받는다.
 
-**백업이 저장 못 한 토큰**: 풀이 오래 쉬어 access token 이 만료되면 프로필 API 로 주인을 못 확인한다. `backup_live_credentials` 는 refresh token 이 백업 칸과 같으면 넘어가고, 아니면 그 풀 설정 파일의 계정 칸에 더 새 토큰일 때만 쓰고, 주인을 알아냈는데 등록된 계정이 아니면 쓰지 않는다(남의 칸을 덮어 그 계정까지 잃는다). 그래도 못 쓰면 `BACKUP_UNSAVED` = 1(그 칸에 더 새 토큰이 있음) 또는 2(맡을 칸이 없는데 전환이 덮어쓸 저장소에 살아 있음). `perform_switch` 는 2 에서 멈추고 `--add-account` 나 `/logout` 을 하라고 말한다 — 2026-12-22 까지는 등록 안 한 계정으로 `/login` 해 두면 정기 점검이 그 로그인을 지웠다. 1 에서는 멈추지 않는다(전환이 곧 고치는 길일 때다). `--pool-remove` 는 둘 다에서 지우지 않는다.
+**백업이 저장 못 한 토큰**: 풀이 오래 쉬어 access token 이 만료되면 프로필 API 로 주인을 못 확인한다. `backup_live_credentials` 는 refresh token 이 백업 칸과 같으면 넘어가고, 아니면 그 풀 설정 파일의 계정 칸에 더 새 토큰일 때만 쓰고, 주인을 알아냈는데 등록된 계정이 아니면 쓰지 않는다(남의 칸을 덮어 그 계정까지 잃는다). 그래도 못 쓰면 `BACKUP_UNSAVED` = 1(그 칸에 더 새 토큰이 있음) · 2(맡을 칸이 없는데 전환이 덮어쓸 저장소에 살아 있음) · 3(칸은 알지만 쓰지 못함). `perform_switch` 는 2·3 에서 멈추고 `--add-account` 나 `/logout` 을 하라고 말한다 — 2026-12-22 까지는 등록 안 한 계정으로 `/login` 해 두면 정기 점검이 그 로그인을 지웠다. 1 에서는 멈추지 않는다(전환이 곧 고치는 길일 때다). `--pool-remove` 는 모두에서 지우지 않는다.
 
 wrapper 스크립트(`agent-switch-lowest`, 이름은 레거시)는 `exec ... ${CRON_COMMAND}` 로 `--tick` 을 호출. `CRON_COMMAND` 상수만 바꾸면 wrapper·plist 가 `--agent-install` 재실행 시 함께 갱신됨.
 
@@ -93,6 +93,11 @@ wrapper 스크립트(`agent-switch-lowest`, 이름은 레거시)는 `exec ... ${
 - **키체인 맥에 `<풀>/.credentials.json` 이 남아 있으면 전환이 떠 있는 세션에 안 닿는다**(파일의 내용이 아니라 존재가 문제 — Claude Code 가 변경 감지를 이 파일의 mtime 으로 한다. 2026-08 m1, 10-29 m5). tick 이 cron.log 에, `--show-usage` 가 표 아래에 알린다(`leftover_credentials_file`). 키체인이 잠긴 세션이 쓰는 중일 수 있어 지우지 않는다.
 - live 에 쓸 때(`write_credentials`)는 Claude Code 와 같은 규칙: 키체인이 되면 키체인만, 잠겼으면 파일. 같은 토큰을 두 저장소에 넣지 말 것 — 한쪽이 갱신(회전)하면 다른 쪽이 무효가 된다.
 - 풀 폴더 키체인 이름: 기본 폴더는 `Claude Code-credentials`, 그 밖은 `Claude Code-credentials-<sha256(폴더 절대경로) 앞 8자>`. default 풀은 `CLAUDE_CONFIG_DIR` 를 **비운 채** 띄운다(명시하면 접미사 이름을 찾는다). **같은 토큰을 두 저장소·두 풀에 두지 말 것** — 한쪽이 갱신(회전)하면 다른 쪽이 무효가 된다(2026-09-26 실제로 로그인이 풀림). 풀 전환은 백업 칸 ↔ 풀 저장소로 옮기는 것이고, 배타 규칙이 동시 사용을 막는다.
+
+- 🔴 **새 토큰은 칸에 담은 뒤에만 임시 자리를 지운다**(2026-12-22). 갱신한 순간 옛 refresh token 은 죽으므로 새것을 잃으면 다시 로그인해야 한다. 임시 폴더는 `drop_temp_login` 으로만 치운다 — 갱신 폴더의 `account` 파일(「번호 메일」)을 보고 칸보다 새 토큰이 남았으면 먼저 담는다. trap(TERM·Ctrl-C)과 10분 넘은 찌꺼기 청소도 이것을 쓴다. 주인이 다른 토큰이면 `account` 를 지워 담지 않게 한다.
+- **키체인이 잠긴 세션(ssh)은 파일에만 쓴다.** `write_account_credentials` 는 둘 중 하나에만 남아도 성공이고, `read_account_credentials` 는 파일이 더 새것이면(`creds_newer`) 키체인으로 옮긴다. 예전엔 옛 키체인 값이 파일을 덮어, ssh 로 한 `--relogin` 이 「저장」이라 하고 사라졌다.
+- **계정 칸 잠금**(`acct_lock`, `lock.account-<번호>/pid`): 갱신은 계정마다 잡고 그 안에서 지금 계정인지 다시 본다. 전환은 옮길 계정을 잡고(최대 60초 기다림) 칸을 읽어 live 에 쓴다. 겹치면 세션들이 방금 무효가 된 토큰을 쥔다. 같은 프로세스(`$$`)는 다시 잡을 수 있고, 주인이 죽었거나 3분 넘은 잠금은 치운다.
+- **tick 안에서는 `set -e` 가 꺼져 있다**(`( … ) || true` 로 부르므로 서브셸 안에서 다시 켜도 안 켜진다). 실패하면 안 되는 단계는 `|| exit 1` 처럼 직접 본다. `perform_switch` 는 쓸 것을 모두 만들어 확인한 뒤에야 live 를 쓰고, 설정을 못 쓰면 토큰을 되돌린다.
 
 ## 테스트
 

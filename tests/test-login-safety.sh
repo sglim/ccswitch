@@ -1,0 +1,115 @@
+# 로그인을 잃지 않는다 — 갱신한 순간 옛 refresh token 은 죽고, 다시 로그인해야만 되살아난다(2026-12-22 sglim.github.io 세션이 찾은 길들).
+# 가짜 security 는 경우마다 새 폴더에 두고, 그 폴더에 locked 가 있으면 잠긴 키체인처럼 모두 실패한다(live-ro 면 live 항목 쓰기만 실패).
+# 가짜 claude 는 임시 폴더의 토큰을 R<번호> → R<번호>x 로 회전시킨다.
+mkdir -p "$BACKUP_DIR/configs" "$BACKUP_DIR/credentials" "$HOME/.claude"
+cat > "$WORK/bin/security" <<S
+#!/bin/bash
+K=\$(cat "$WORK/case")
+[ -f "\$K/locked" ] && exit 36
+cmd=\$1; shift; s="" w=""
+while [ \$# -gt 0 ]; do case "\$1" in -s) s=\$2; shift 2;; -a) shift 2;; -w) if [ "\$cmd" = add-generic-password ]; then w=\$2; shift 2; else shift; fi;; *) shift;; esac; done
+[ "\$cmd\$s" = "add-generic-passwordClaude Code-credentials" ] && [ -f "\$K/live-ro" ] && exit 36
+f="\$K/kc-\$(printf '%s' "\$s" | shasum | cut -c1-20)"
+case "\$cmd" in add-generic-password) printf '%s' "\$w" > "\$f";; find-generic-password) [ -f "\$f" ] && cat "\$f" && echo || exit 44;; delete-generic-password) /bin/rm -f "\$f";; esac
+S
+cat > "$WORK/bin/claude" <<C
+#!/bin/bash
+source "$ROOT/ccswitch.sh" >/dev/null 2>&1; set +e
+K=\$(cat "$WORK/case")
+if [ "\$1" = auth ]; then new='LOGIN'; else new=\$(read_temp_credential "\$CLAUDE_CONFIG_DIR" | jq -r .claudeAiOauth.refreshToken)x; fi
+j="{\"claudeAiOauth\":{\"accessToken\":\"A\$new\",\"refreshToken\":\"\$new\",\"expiresAt\":\$(( (\$(date +%s)+28800)*1000 )),\"refreshTokenExpiresAt\":9999999999999}}"
+security add-generic-password -U -s "\$(dir_keychain_service "\$CLAUDE_CONFIG_DIR")" -a "\$USER" -w "\$j" || printf '%s' "\$j" > "\$CLAUDE_CONFIG_DIR/.credentials.json"
+[ -f "\$K/hook" ] && K="\$K" bash "\$K/hook" "\$new"
+exit 0
+C
+printf '#!/bin/sh\ncat "$(cat "%s/case")/profile" 2>/dev/null\n' "$WORK" > "$WORK/bin/curl"
+printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/osascript"; cp "$WORK/bin/osascript" "$WORK/bin/terminal-notifier"
+chmod +x "$WORK"/bin/*; hash -r
+sleep() { command sleep "$(awk -v s="$1" 'BEGIN{print s/50}')"; }   # 다시 묻는 사이의 쉼을 줄인다
+
+tk() { echo "{\"claudeAiOauth\":{\"accessToken\":\"A$1\",\"refreshToken\":\"$1\",\"expiresAt\":${2:-1000},\"refreshTokenExpiresAt\":9999999999999}}"; }
+conf() { echo "{\"oauthAccount\":{\"emailAddress\":\"a$1@x\",\"accountUuid\":\"U$1\",\"organizationUuid\":\"${2:-O$1}\",\"organizationName\":\"o$1\"}}"; }
+LIVE="Claude Code-credentials"; far=$(( ($(date +%s)+20000)*1000 )); case_no=0
+kset() { "$WORK/bin/security" add-generic-password -s "$1" -a "$USER" -w "$2"; }
+kget() { "$WORK/bin/security" find-generic-password -s "$1" -a "$USER" -w 2>/dev/null; }
+rt() { jq -r .claudeAiOauth.refreshToken; }
+slot() { read_account_credentials "$1" "a$1@x" | rt; }
+count() { /usr/bin/find "$BACKUP_DIR" -maxdepth 1 -name "$1" | wc -l | tr -d ' '; }   # BACKUP_DIR 에 남은 임시 폴더·잠금 수
+begin() { # 지금 1번, 쉬는 2·3번(access 만료). 키체인·칸은 경우마다 새것이고, 앞 경우의 임시 폴더는 옆으로 치운다
+    case_no=$((case_no+1)); K="$WORK/case-$case_no"; mkdir -p "$K/old"; echo "$K" > "$WORK/case"
+    /usr/bin/find "$BACKUP_DIR" -maxdepth 1 \( -name 'refresh*' -o -name 'relogin.*' -o -name 'lock.*' -o -name 'owner-cache*' \) -exec /bin/mv {} "$K/old/" \;
+    /usr/bin/find "$BACKUP_DIR/credentials" -type f -exec /bin/mv {} "$K/old/" \;
+    local n; for n in 1 2 3; do write_account_credentials $n a$n@x "$(tk R$n)"; conf $n > "$BACKUP_DIR/configs/.claude-config-$n-a$n@x.json"; done
+    echo '{"accounts":{"1":{"email":"a1@x","uuid":"U1","organizationUuid":"O1"},"2":{"email":"a2@x","uuid":"U2","organizationUuid":"O2"},"3":{"email":"a3@x","uuid":"U3","organizationUuid":"O3"}},"sequence":[1,2,3],"activeAccountNumber":1}' > "$SEQUENCE_FILE"
+    conf 1 > "$HOME/.claude.json"; kset "$LIVE" "$(tk R1 $far)"
+}
+cc() { /bin/bash "$ROOT/ccswitch.sh" "$@"; }   # 다른 프로세스로 — 잠금은 프로세스끼리 거는 것이라
+until_file() { local i; for i in $(seq 1 200); do [ -f "$1" ] && return; command sleep 0.05; done; }
+owner2='{"account":{"uuid":"U2"},"organization":{"uuid":"O2"}}'
+
+# 키체인이 잠긴 세션(ssh)
+begin; touch "$K/locked"; cc --refresh 2 > "$K/out" 2>&1; rc=$?
+is "키체인이 잠겨도 갱신한 토큰을 파일에 담는다" "0 R2x" "$rc $(slot 2)"
+/bin/rm "$K/locked"
+is "키체인이 열리면 더 새 파일을 읽고 키체인에 옮긴다(옛 키체인 값으로 덮지 않는다)" "R2x R2x" "$(slot 2) $(kget 'Claude Code-Account-2-a2@x' | rt)"
+begin; echo "$owner2" > "$K/profile"; touch "$K/locked"; cc --relogin 2 > "$K/out" 2>&1; /bin/rm "$K/locked"
+is "ssh 에서 다시 로그인한 것이 키체인이 열린 뒤에도 남는다" "LOGIN 1" "$(slot 2) $(grep -c '✅ Account-2' "$K/out")"
+begin; : > "$BACKUP_DIR/credentials/.claude-credentials-2-a2@x.json"
+is "파일이 비어 있으면 키체인이 이긴다" R2 "$(slot 2)"
+
+# 갱신이 끊길 때
+for sig in TERM INT; do
+    begin; echo 'touch "$K/rotated"; exec sleep 3' > "$K/hook"
+    # INT 는 배경 작업에서 무시되므로 perl 로 되살려 띄운다
+    perl -e '$SIG{INT}="DEFAULT"; exec @ARGV' /bin/bash "$ROOT/ccswitch.sh" --refresh 2 > "$K/out" 2>&1 & p=$!
+    until_file "$K/rotated"; kill -$sig $p; wait $p 2>/dev/null
+    is "갱신 도중 $sig 로 끊겨도 새 토큰을 칸에 담고 임시 폴더를 지운다" "R2x 0" "$(slot 2) $(count 'refresh.*')"
+done
+begin; D="$BACKUP_DIR/refresh.KILLED"; mkdir "$D"; echo "2 a2@x" > "$D/account"; tk R2x $far > "$D/.credentials.json"; touch -t 202001010000 "$D"; cc --refresh 1 > /dev/null 2>&1
+is "강제로 죽은(KILL) 갱신이 남긴 새 토큰도 다음 갱신이 담는다" "R2x 0" "$(slot 2) $(count 'refresh.*')"
+begin; touch "$K/locked"; chmod 500 "$BACKUP_DIR/credentials"; cc --refresh 2 > "$K/out" 2>&1; chmod 700 "$BACKUP_DIR/credentials"; /bin/rm "$K/locked"
+is "칸에 못 쓰면 임시 폴더를 남기고 그렇게 말한다" "1 1" "$(count 'refresh.*') $(grep -c '저장하지 못함' "$K/out")"
+touch -t 202001010000 "$BACKUP_DIR"/refresh.*; cc --refresh 1 > /dev/null 2>&1
+is "다음 갱신이 그것을 담는다" R2x "$(slot 2)"
+
+# 갱신과 전환이 겹칠 때
+begin; echo "[ \"\$1\" = R2x ] && /bin/bash '$ROOT/ccswitch.sh' --switch-to 3 > \"\$K/sw\" 2>&1; true" > "$K/hook"; cc --refresh > "$K/out" 2>&1
+is "2번을 갱신하는 사이 3번으로 옮기면 3번은 갱신하지 않는다 — live 와 칸이 같다" "R3 R3 R2x" "$(kget "$LIVE" | rt) $(slot 3) $(slot 2)"
+begin; echo "( /bin/bash '$ROOT/ccswitch.sh' --switch-to 2; touch \"\$K/sw-done\" ) > \"\$K/sw\" 2>&1 & exec sleep 2" > "$K/hook"; cc --refresh 2 > "$K/out" 2>&1; until_file "$K/sw-done"
+is "갱신 중인 계정으로 옮기면 끝나기를 기다려 새 토큰을 쓴다" "R2x R2x" "$(kget "$LIVE" | rt) $(slot 2)"
+is "잠금을 남기지 않는다" 0 "$(count 'lock.*')"
+begin; mkdir "$BACKUP_DIR/lock.account-2"; echo 999999 > "$BACKUP_DIR/lock.account-2/pid"; cc --refresh 2 > "$K/out" 2>&1
+is "주인이 죽은 잠금은 치운다" R2x "$(slot 2)"
+begin; mkdir "$BACKUP_DIR/lock.account-2"; echo $$ > "$BACKUP_DIR/lock.account-2/pid"; cc --refresh 2 > "$K/out" 2>&1
+is "남이 쓰는 중이면 갱신을 건너뛴다" "R2 1" "$(slot 2) $(grep -c '쓰는 중 — 건너뜀' "$K/out")"
+
+# 반쪽 전환 — tick 처럼 set -e 가 꺼진 자리에서도
+who() { jq -r .oauthAccount.emailAddress "$HOME/.claude.json"; }
+half() { ( cmd_switch_to 2 ) > "$K/out" 2>&1 || true; echo "$(kget "$LIVE" | rt) $(who) $(grep -c '^Switched' "$K/out")"; }
+begin; touch "$K/live-ro"
+is "로그인을 못 바꾸면 설정도 그대로고 «옮겼다»고 하지 않는다" "R1 a1@x 0" "$(half)"
+begin; echo '{}' > "$BACKUP_DIR/configs/.claude-config-2-a2@x.json"
+is "옮길 계정의 설정 백업이 깨졌으면 로그인을 건드리지 않는다" "R1 a1@x 0" "$(half)"
+begin; chmod 500 "$HOME"; got=$(half); chmod 700 "$HOME"
+is "설정 파일을 못 쓰면 로그인을 되돌린다" "R1 a1@x 0" "$got"
+begin
+is "멀쩡하면 둘 다 바뀐다" "R2 a2@x 1" "$(half)"
+begin; kset "$LIVE" "$(tk '' $far)"; half > /dev/null
+is "Claude Code 가 비워 둔 로그인이 칸의 멀쩡한 토큰을 덮지 않는다" "R1 R2" "$(slot 1) $(kget "$LIVE" | rt)"
+
+# 같은 조직의 다른 사람
+begin; conf 9 O1 > "$HOME/.claude.json"; kset "$LIVE" "$(tk R9 $far)"
+is "등록 안 된 9번이 1번과 같은 조직이고 주인 조회도 안 되면 옮기지 않는다" "R9 a9@x 0" "$(half)"
+is "1번 칸도 그대로다" R1 "$(slot 1)"
+
+# 파일 쓰기
+begin; write_json "$SEQUENCE_FILE" "" > /dev/null
+is "빈 내용으로 설정을 덮지 않는다(2026-11-30)" 3 "$(jq '.accounts|length' "$SEQUENCE_FILE")"
+
+# 다시 로그인
+begin; ( relogin_store 2 a2@x U2 O2 "$(tk NEW $far)" 0 ) > "$K/out" 2>&1
+is "주인 조회가 안 되면 «다른 계정»이라 하지 않는다" "R2 1" "$(slot 2) $(grep -c '프로필 조회 실패' "$K/out")"
+begin; mkdir "$BACKUP_DIR/relogin.WAITING"; echo "$owner2" > "$K/profile"; cc --relogin 2 > "$K/out" 2>&1
+yes "기다리는 다른 로그인의 폴더를 지우지 않는다" test -d "$BACKUP_DIR/relogin.WAITING"
+is "내 임시 폴더는 지운다" 1 "$(count 'relogin.*')"
+unset -f sleep cc; for x in security claude curl osascript terminal-notifier; do /bin/rm -f "$WORK/bin/$x"; done; hash -r
