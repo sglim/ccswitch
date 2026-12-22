@@ -1708,6 +1708,7 @@ gather_all_usage() {
     done
     # 이 풀이 지금 쓰는 계정은 백업 칸 대신 live 저장소의 로그인으로 본다 — refresh 만료는
     # 로그인 28일 뒤로 고정이라 지금 쓰는 계정도 죽는다(2026-11-22 m1 3번).
+    local fetch_rc=0
     local pool_cur live_cred=""
     pool_cur=$(identify_current_account 2>/dev/null || true)
     [[ -n "$pool_cur" ]] && live_cred=$(read_live_credential || true)
@@ -1768,10 +1769,12 @@ gather_all_usage() {
             else
                 echo "  [Account-$num $email] login expired (refresh token) — excluded (run --relogin $num)" >&2
             fi
-        elif util_pair=$(fetch_account_utilization "$num" "$email" "$cred_cached"); then
+        elif util_pair=$(fetch_account_utilization "$num" "$email" "$cred_cached") \
+             || { fetch_rc=$?; [[ "$num" == "$pool_cur" ]] && util_pair=$(live_usage "$num"); }; then
+            # 지금 계정만 조회가 막히면(429) 묵은 추정치가 되어, 실측이 없는 다른 계정으로 옮기곤 했다. 상태줄이 적은 값이 있으면
+            # 그것이 실측이다(live_usage).
             status="ok"
         else
-            local fetch_rc=$?
             cache_file="$USAGE_CACHE_DIR/account-$num"
             if [[ -f "$cache_file" ]] && cached=$(cat "$cache_file" 2>/dev/null) && [[ -n "$cached" ]]; then
                 # 429 도 캐시가 있으면 그 계정만 추정치로 대체하고 나머지는 계속 조회한다.

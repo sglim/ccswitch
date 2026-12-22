@@ -102,6 +102,15 @@ is "리셋 시각이 같은 계정이 둘이면 쓰지 않는다" 1 "$(cur)"
 blocked 92 12 "깨진 줄"; tick
 is "깨진 줄은 쓰지 않는다" 1 "$(cur)"
 
+# 정기 점검 때 지금 계정만 429 — 상태줄 값이 있으면 실측으로 치고, 없으면 예전처럼 추정치다
+gone() { ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1; }
+blocked 60 12 "- 61"; echo 429 > "$E/usage/2"; echo 429 > "$E/usage/3"; for n in 2 3; do echo "0 5 0 $(( $(date +%s) + 90*H )) false 0 0" > "$USAGE_CACHE_DIR/account-$n"; done; gone
+is "상태줄로 본 멀쩡한 계정을 두고 추정치뿐인 계정으로 옮기지 않는다" "1 1 0" "$(cur) $(grep -cE '^\* +1 .* 61 ' "$E/log") $(grep -cE '^\* +1 .*61\?' "$E/log")"
+blocked 60 12 "- 61"; rm -f "$LIVE_USAGE_DIR"/*; gone
+is "상태줄 값이 없으면 추정치(60?)" 1 "$(grep -cE '^. +1 .*60\?' "$E/log")"
+blocked 60 12 "- 61"; rm -f "$LIVE_USAGE_DIR"/* "$USAGE_CACHE_DIR/account-1"; gone
+is "429 인데 캐시도 없으면 옮기지 않고 멈춘다" "1 1" "$(cur) $(grep -c 'Aborted: rate-limited' "$E/log")"
+
 # 1번의 로그인이 끝난 채 정기 점검이 온다(권이 하나도 없는 판)
 setup 2; u 1 $((100*H)) 5 0 $((72*H)); u 2 $((100*H)) 60 0 $((72*H)); u 3 $((83*H)) 5 0 $((72*H)); write_account_credentials 1 a1@x ""
 ( unset RESET_HOLD_AT RESET_DUE_WHY; CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1
