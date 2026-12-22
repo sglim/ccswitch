@@ -1982,7 +1982,7 @@ pick_from_usage_data() {
     # 별도로 모아, 있으면 그쪽을 먼저 쓴다. 전부 소진(100%)되면 기존 로직대로.
     local fable_num="" fable_score="" fable_rem=""
     # 초기화권이 남은 계정(reset-grant). 차면 초기화하고 계속 쓰므로 먼저 채운다.
-    local grant_num="" grant_ends="" grant_cur="" grant_seven="" grant_hc="" grant_rem="" g_ends g_cur g_seven
+    local grant_num="" grant_ends="" grant_key="" g_ends g_cur g_seven g_soon g_key
     while IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem has_extra extra_util fable fable_hc; do
         [[ -z "$num" ]] && continue
         # 유효 Fable = 실제 사용률 + 계정별 Fable handicap.
@@ -2120,20 +2120,18 @@ pick_from_usage_data() {
             fi
             # 초기화권이 남은 계정을 먼저 채운다 — 차면 옮기지 않고 초기화하고 계속 쓴다
             # (claim_due_reset_grants). 권이 먼저 끝나는 쪽부터, 같으면 지금 계정(오가지 않게),
-            # handicap 이 작은 쪽(덜 쓰기로 한 계정은 뒤로), 7d 리셋이 이른 쪽(남은 몫이 먼저 사라진다),
-            # 그다음 7d 가 높은 쪽(먼저 차서 먼저 쓴다).
+            # 곧(EXPIRING_MAX_HOURS 안에) 저절로 리셋되는 쪽(남은 몫이 거저 사라진다), handicap 이 작은 쪽(덜 쓰기로 한
+            # 계정은 뒤로), 7d 리셋이 이른 쪽, 그다음 7d 가 높은 쪽(먼저 차서 먼저 쓴다).
             if g_ends=$(reset_grant_ends "$num"); then
                 g_cur=0; g_seven=0
                 [[ "$num" == "$current_num" ]] && g_cur=1
                 [[ "$seven" =~ ^[0-9]+$ ]] && g_seven=$seven
                 why_acct "$num" "reset-grant 후보: 초기화권 ~$(fmt_epoch "$g_ends" '+%m-%d %H:%M'), 7d ${seven}%"
-                if [[ -z "$grant_num" ]] || (( g_ends < grant_ends )) \
-                   || (( g_ends == grant_ends && g_cur > grant_cur )) \
-                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap < grant_hc )) \
-                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap == grant_hc && seven_rem_norm < grant_rem )) \
-                   || (( g_ends == grant_ends && g_cur == grant_cur && handicap == grant_hc && seven_rem_norm == grant_rem && g_seven > grant_seven )); then
-                    grant_num="$num"; grant_ends="$g_ends"; grant_cur="$g_cur"; grant_seven="$g_seven"
-                    grant_hc="$handicap"; grant_rem="$seven_rem_norm"
+                # 앞 칸부터 견준다: 권 끝, 지금 계정이 아님, 곧 리셋이 아님, handicap, 7d 리셋까지, 남은 7d. 작은 쪽이 먼저.
+                g_soon=1; is_expiring_candidate "$seven" "$seven_rem" && g_soon=0
+                g_key=$(printf '%012d %d %d %03d %010d %03d' "$g_ends" "$(( 1 - g_cur ))" "$g_soon" "$handicap" "$seven_rem_norm" "$(( 100 - g_seven ))")
+                if [[ -z "$grant_num" || "$g_key" < "$grant_key" ]]; then
+                    grant_num="$num"; grant_ends="$g_ends"; grant_key="$g_key"
                 fi
             fi
             # 리셋이 임박한데 여유가 남은 계정. 가장 임박한 것부터,

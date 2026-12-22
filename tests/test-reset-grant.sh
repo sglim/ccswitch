@@ -44,6 +44,10 @@ is "지금 계정에 권이 있으면 머문다" 7 "$(pick_from_usage_data 7 <<<
 is "권이 없는 계정에 있으면: handicap 없고 리셋이 이른 3번" 3 "$(pick_from_usage_data 5 <<<"$d")"
 is "3번이 빠지면 6번(1·2번은 handicap 이 있어 뒤)" 6 "$(pick_from_usage_data 5 <<<"$(grep -v '^3' <<<"$d")")"
 is "1·2번만 남으면 handicap 이 작은 2번" 2 "$(pick_from_usage_data 5 <<<"$(grep -vE '^(3|6|7)' <<<"$d")")"
+d3=$(row 3 - 12 10 22 $((18*H)); row 5 - 0 0 0 $((132*H)); row 6 - 2 0 2 $((91*H)))
+is "18시간 뒤 리셋될 3번은 handicap 10 이어도 6번보다 먼저(남은 88% 가 거저 사라진다)" 3 "$(pick_from_usage_data 5 <<<"$d3")"
+d3=$(row 3 - 12 10 22 $((40*H)); row 5 - 0 0 0 $((132*H)); row 6 - 2 0 2 $((91*H)))
+is "리셋이 40시간 뒤면 handicap 이 없는 6번이 먼저" 6 "$(pick_from_usage_data 5 <<<"$d3")"
 grant 7 $((now+10*H))
 is "권이 먼저 끝나는 계정이 먼저" 7 "$(pick_from_usage_data 5 <<<"$d")"
 
