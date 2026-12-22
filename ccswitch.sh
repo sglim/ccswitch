@@ -1052,7 +1052,31 @@ pool_eligible() {
 
 # stdin 의 gather_all_usage 행 중 지금 풀에서 고를 수 있는 것만(지금 계정은 늘 남긴다).
 filter_pool_rows() {
-    filter_pool_rows_all "${1:-}" | drop_fable_full
+    filter_pool_rows_all "${1:-}" | drop_login_ending | drop_fable_full
+}
+
+# 로그인이 곧 끝나는 계정을 떠난다(선택 — .settings.leaveLoginHours = 몇 시간 전부터, 없으면 안 함). 다시 로그인은 «지금 쓰는 계정» 에는
+# 할 수 없어(--relogin · 텔레그램 · 메일 코드 모두), 한 계정에 오래 머문 맥은 만료되는 순간까지 연장되지 않는다(2026-12-23 m5 3번:
+# 20시간 남았는데 48시간 전부터 도는 자동 연장이 매시 건너뛰었다). 정기 점검 때 후보에서 빼면 다른 계정으로 옮기고, 그사이 연장된다.
+# 로그인이 넉넉하고 쓸 만한 계정이 없으면 그대로 둔다.
+drop_login_ending() { # stdin/stdout = 사용량 TSV
+    local data hours limit row num email five seven handicap adjusted status rest ends kept="" left=0
+    data=$(cat)
+    hours=$(jq -r '.settings.leaveLoginHours // 0' "$SEQUENCE_FILE" 2>/dev/null || echo 0)
+    if [[ "$hours" =~ ^[0-9]+$ ]] && (( hours > 0 )); then
+        limit=$(( $(date +%s) + hours * 3600 ))
+        while IFS= read -r row; do
+            IFS=$'\x1f' read -r num email five seven handicap adjusted status rest <<<"$row"
+            ends=""
+            [[ -f "$LOGIN_EXPIRY_DIR/account-$num" ]] && { read -r ends < "$LOGIN_EXPIRY_DIR/account-$num" || true; }
+            [[ "$ends" =~ ^[0-9]+$ ]] && (( ends > 0 && ends <= limit )) && continue
+            kept+="$row"$'\n'
+            [[ "$status" == ok || "$status" == estimated ]] || continue
+            is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$handicap" || left=1
+        done <<<"$data"
+        (( left == 1 )) && data="${kept%$'\n'}"
+    fi
+    [[ -z "$data" ]] || printf '%s\n' "$data"
 }
 
 # Fable 지키기(선택, 기본 off — sequence.json 의 .settings.fableGuard). Fable 주간 한도는 전체의 절반쯤이라 Fable 을 많이 쓰면 7d 보다

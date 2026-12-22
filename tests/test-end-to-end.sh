@@ -89,6 +89,18 @@ fast 40 60 60 1; is "빨라도 아직 멀면 머문다" "1 60" "$(cur) $(cut -d'
 fast 90 60 95 0; is "아무리 빨라도 95% 아래로는 낮추지 않는다(95 에서 옮김)" 2 "$(cur)"
 fast 88 60 94 0; is "94% 는 머문다" 1 "$(cur)"
 
+# 로그인이 곧 끝나는 지금 계정을 떠나 연장되게 한다(선택)
+ending() { # 설정 시간, 1번 로그인 남은 시간, 2번, 3번
+    setup 1; u 1 $((100*H)) 60 1 $((72*H)); u 2 $((90*H)) 5 1 $((72*H)); u 3 $((120*H)) 5 1 $((72*H)); local n h
+    jq --argjson v $1 '.settings.leaveLoginHours=$v' "$SEQUENCE_FILE" > "$E/seq" && cp "$E/seq" "$SEQUENCE_FILE"
+    for n in 1 2 3; do h=$2; shift; c=$(tok $n | jq -c --argjson x $(( ($(date +%s) + h*H) * 1000 )) '.claudeAiOauth.refreshTokenExpiresAt=$x'); write_account_credentials $n a$n@x "$c"; [ $n = 1 ] && "$WORK/bin/security" add-generic-password -s "Claude Code-credentials" -a "$USER" -w "$c"; done
+    ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1; }
+ending 24 20 500 500; is "로그인이 20시간 남은 지금 계정을 정기 점검 때 떠난다(권은 쓰지 않는다)" "2 " "$(cur) $(grep reset_rate "$E/calls")"
+ending 0 20 500 500; is "설정이 없으면 예전처럼 머문다" 1 "$(cur)"
+ending 24 30 500 500; is "30시간 남았으면 아직 머문다" 1 "$(cur)"
+ending 24 20 10 500; is "옮길 곳도 로그인이 넉넉한 계정으로" 3 "$(cur)"
+ending 24 20 10 10; is "모두 곧 끝나면 그대로 둔다" 1 "$(cur)"
+
 # Fable 지키기: 7d 는 남았는데 Fable 이 먼저 찬다
 fb() { # 켬(true/false) 1번앞Fable 1번Fable 2번Fable 3번Fable [1번 7d%]
     setup 1; u 1 $((100*H)) ${6:-60} 1 $((72*H)); u 2 $((90*H)) 5 1 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); rm -f "$FABLE_USED_FILE"
