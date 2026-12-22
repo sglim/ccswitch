@@ -1052,7 +1052,7 @@ pool_eligible() {
 
 # stdin 의 gather_all_usage 행 중 지금 풀에서 고를 수 있는 것만(지금 계정은 늘 남긴다).
 filter_pool_rows() {
-    filter_pool_rows_all "${1:-}" | drop_login_ending | drop_fable_full
+    filter_pool_rows_all "${1:-}" | drop_login_ending | drop_fable_full "${1:-}"
 }
 
 # 로그인이 곧 끝나는 계정을 떠난다(선택 — .settings.leaveLoginHours = 몇 시간 전부터, 없으면 안 함). 다시 로그인은 «지금 쓰는 계정» 에는
@@ -1089,13 +1089,16 @@ fable_guard_on() {
     [[ -f "$FABLE_USED_FILE" ]] && (( $(date +%s) - $(file_mtime "$FABLE_USED_FILE") < 1800 )) || return 1
     [[ "$(jq -r '.settings.fableGuard // false' "$SEQUENCE_FILE" 2>/dev/null)" == true ]]
 }
-drop_fable_full() { # stdin/stdout = 사용량 TSV
-    local data num email five seven handicap adjusted status five_rem seven_rem extra extra_util fable rest left=0 kept="" row
+drop_fable_full() { # [지금 계정], stdin/stdout = 사용량 TSV
+    local current="${1:-}" limit data num email five seven handicap adjusted status five_rem seven_rem extra extra_util fable rest left=0 kept="" row
     data=$(cat)
     if fable_guard_on; then
         while IFS= read -r row; do
             IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem extra extra_util fable rest <<<"$row"
-            [[ "$fable" =~ ^[0-9]+$ ]] && (( fable >= FABLE_FULL )) && continue
+            # 옮겨 갈 곳은 더 넉넉해야 한다 — 차기 직전에 떠난 계정(95% 따위)으로 정기 점검이 되돌아가지 않게.
+            limit=$FABLE_FULL
+            [[ "$num" == "$current" ]] || limit=90
+            [[ "$fable" =~ ^[0-9]+$ ]] && (( fable >= limit )) && continue
             kept+="$row"$'\n'
             [[ "$status" == ok || "$status" == estimated ]] || continue
             is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$handicap" || left=1
@@ -1452,6 +1455,19 @@ claim_reset_grant() {
         fi
         echo "$(date '+%m-%d %H:%M') ♻️ Account-$n $email — $why 초기화권을 썼습니다: 7d ${before}% → 0%" | tee -a "$RESET_CLAIM_LOG"
         return 0
+    fi
+    # 같은 계정을 쓰는 다른 맥이 방금 썼을 수 있다(두 맥이 같은 때 상한에 닿는다). 다시 조회해 7d 가 내려가 있으면 된 것이다 —
+    # 실패로 보면 비워진 계정을 두고 옮기고, «못 썼습니다» 글까지 나간다.
+    if [[ "$result" == already_used && "$before" =~ ^[0-9]+$ ]]; then
+        local again
+        if again=$(fetch_account_utilization "$n" "$email" "$cred" 2>/dev/null); then
+            again=$(/usr/bin/awk '{print $2}' <<<"$again")
+            if [[ "$again" =~ ^[0-9]+$ ]] && (( again + 20 < before )); then
+                /bin/rm -f "$f" "$f.tried"
+                echo "[$(date '+%Y-%m-%d %H:%M:%S')] Account-$n reset grant was already used on another machine — 7d ${before}% → ${again}%, staying."
+                return 0
+            fi
+        fi
     fi
     # 이미 썼거나 대상이 아니면 권을 지운다 — 다음 조회가 맞는 값으로 다시 채운다.
     case "$result" in already_used|ineligible|unavailable) /bin/rm -f "$f" ;; esac
