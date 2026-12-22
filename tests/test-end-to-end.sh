@@ -101,4 +101,31 @@ blocked 92 12 "- 99"; echo "0 5 0 $R false 0 0" > "$USAGE_CACHE_DIR/account-3"; 
 is "리셋 시각이 같은 계정이 둘이면 쓰지 않는다" 1 "$(cur)"
 blocked 92 12 "깨진 줄"; tick
 is "깨진 줄은 쓰지 않는다" 1 "$(cur)"
+
+# 등록하지 않은 계정(9번)으로 로그인해 둔 것을 전환이 지우지 않는다
+kc() { "$WORK/bin/security" add-generic-password -s "Claude Code-credentials" -a "$USER" -w "$1"; }
+rt() { jq -r .claudeAiOauth.refreshToken; }
+live() { "$WORK/bin/security" find-generic-password -s "Claude Code-credentials" -a "$USER" -w | rt; }
+sweep() { ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1; }
+newer() { tok $1 | jq -c '.claudeAiOauth.expiresAt+=9000000'; }
+stranger() { # 설정 파일이 말하는 계정
+    setup 1; u 1 $((100*H)) ${2:-50} 0 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); u 9 $((99*H)) 1 0 $((72*H))
+    cfg $1 > "$HOME/.claude.json"; cp "$HOME/.claude.json" "$HOME/.claude/.claude.json"; kc "$(newer 9)"; }
+stranger 9; sweep
+is "등록 안 된 계정으로 /login 한 뒤 정기 점검이 와도 그 로그인이 남는다" "R9 1" "$(live) $(grep -c '전환하지 않는다' "$E/log")"
+( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "손으로 옮겨도 멈추고 등록하라고 말한다" "R9 1" "$(live) $(grep -c -- '--add-account' "$E/log")"
+stranger 1; ( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "설정 파일이 1번이라 해도 남의 토큰을 1번 칸에 덮지 않는다" "R1 R9" "$(read_account_credentials 1 a1@x | rt) $(live)"
+stranger 1 99; tick; : > "$E/calls"; tick
+is "그 상태로 1번이 차도 매분 전 계정을 조회하지 않는다" "0" "$(grep -c '^[23] ' "$E/calls")"
+stranger 9; kc ""; rm -f "$E/kc"/*; ( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "로그아웃한 뒤에는 옮긴다" R2 "$(live)"
+stranger 9; kc "$(newer 9 | jq -c '.claudeAiOauth.refreshTokenExpiresAt=1000')"; ( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "이미 만료된 로그인이면 잃을 것이 없어 옮긴다" R2 "$(live)"
+# 토큰이 만료되면 주인 조회가 안 된다(빈 accessToken 으로 흉내)
+stranger 1; kc "$(tok 1 | jq -c '.claudeAiOauth|=(.refreshToken="Rold"|.accessToken=""|.expiresAt=1000)')"; ( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "백업에 더 새것이 있는 옛 토큰은 막지 않는다" "R1 R2" "$(read_account_credentials 1 a1@x | rt) $(live)"
+stranger 1; kc "$(newer 1 | jq -c '.claudeAiOauth|=(.refreshToken="Rnew"|.accessToken="")')"; ( cmd_switch_to 2 ) > "$E/log" 2>&1
+is "주인을 못 알아낸 새 토큰은 예전처럼 설정 파일의 칸에 담고 옮긴다" "Rnew R2" "$(read_account_credentials 1 a1@x | rt) $(live)"
 for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E

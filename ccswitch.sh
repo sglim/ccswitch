@@ -867,7 +867,9 @@ read_live_credentials_of() {
 # 주인 확인이 안 되면(access token 만료 — 풀이 8시간 넘게 쉬면 흔하다):
 #   refresh token 이 어느 백업 칸과 같으면 이미 저장된 것이라 넘어가고,
 #   아니면 그 풀 설정 파일이 가리키는 계정 칸에, 그 칸보다 새 토큰일 때만 쓴다.
-#   그래도 못 쓰면 BACKUP_UNSAVED=1 — 이 토큰을 지우면 그 계정 로그인을 잃는다.
+#   주인을 알아냈는데 등록된 계정이 아니면 쓰지 않는다 — 설정 파일이 가리키는 남의 칸을 덮어 그 계정 로그인까지 잃는다.
+#   그래도 못 쓰면 BACKUP_UNSAVED 에 남긴다. 1 = 그 칸에 더 새 토큰이 있다(옛것으로 보인다). 2 = 맡을 칸이 없는데 전환이
+#   덮어쓸 저장소에 살아 있다 — 덮으면 그 로그인을 잃는다. perform_switch 는 2 에서 멈추고, --pool-remove 는 둘 다에서 멈춘다.
 BACKUP_UNSAVED=0
 backup_live_credentials() {
     local src creds uuid org slot email old rt n
@@ -892,6 +894,10 @@ backup_live_credentials() {
             done
             [[ "$slot" == "same" ]] && continue
             slot=$(identify_current_account)
+            # uuid 를 적지 않던 때의 옛 칸이면 주인을 알아도 견줄 수 없으니 예전처럼 설정 파일을 믿는다.
+            if [[ -n "$slot" && -n "$uuid" && -n "$(jq -r --arg n "$slot" '.accounts[$n].uuid // ""' "$SEQUENCE_FILE")" ]]; then
+                slot=""
+            fi
             if [[ -n "$slot" ]]; then
                 email=$(jq -r --arg n "$slot" '.accounts[$n].email' "$SEQUENCE_FILE")
                 old=$(read_account_credentials "$slot" "$email")
@@ -902,7 +908,11 @@ backup_live_credentials() {
                 fi
             fi
             echo "  [$src] 토큰 주인을 확인 못 했고 저장된 적도 없는 토큰 — 백업하지 못함" >&2
-            BACKUP_UNSAVED=1
+            if [[ -z "$slot" && "$src" == "$(live_credential_sources | head -n1)" ]] && ! refresh_expired "$creds"; then
+                BACKUP_UNSAVED=2
+            elif (( BACKUP_UNSAVED == 0 )); then
+                BACKUP_UNSAVED=1
+            fi
             continue
         fi
         email=$(jq -r --arg n "$slot" '.accounts[$n].email' "$SEQUENCE_FILE")
@@ -3688,6 +3698,14 @@ perform_switch() {
     current_config=$(cat "$config_path")
 
     backup_live_credentials
+    if (( BACKUP_UNSAVED == 2 )); then
+        echo "Error: 지금 로그인된 계정(${current_email:-모름})이 ccswitch 에 없어 전환하지 않는다 — 전환하면 그 로그인을 잃는다."
+        echo "  → 계속 쓸 계정이면: $0 --add-account"
+        echo "  → 버려도 되면: Claude Code 에서 /logout 한 뒤 다시 전환"
+        # 긴급 경로가 매분 전 계정을 조회하며 되풀이하지 않게 한다.
+        if [[ -n "$current_account" && "$current_account" != "null" ]]; then echo "$current_account $(date +%s)" > "$(emergency_hold_file)"; fi
+        exit 1
+    fi
     if [[ -n "$current_account" && "$current_account" != "null" && -n "$current_email" ]]; then
         write_account_config "$current_account" "$current_email" "$current_config"
     fi
@@ -5150,7 +5168,7 @@ cmd_pool_remove() {
     dir=$(pool_dir "$name")
     local unsaved
     unsaved=$( POOL="$name"; backup_live_credentials >/dev/null; echo "$BACKUP_UNSAVED" )
-    if [[ "$unsaved" == "1" ]]; then
+    if [[ "$unsaved" != "0" ]]; then
         echo "Error: 풀 '$name' 폴더의 토큰을 백업 칸에 저장하지 못해 지우지 않았다(지우면 그 계정 로그인을 잃는다)."
         echo "  그 풀로 claude 를 한 번 띄워 토큰을 갱신한 뒤 다시 시도: $0 --pool $name claude"
         exit 1

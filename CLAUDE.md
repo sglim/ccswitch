@@ -24,7 +24,7 @@ LaunchAgent 는 `StartInterval 60` 으로 매분 `--tick` 을 실행. `cmd_tick`
 
 **TUI**(`cmd_tui`, 인자 없음/`--tui`): 동작은 전부 기존 명령 함수를 **서브셸로** 부른다 — 그 함수들의 `exit 1` 이 TUI 를 죽이지 않게. 사용량은 `CCSWITCH_TUI_INTERVAL`(기본 60초)마다만 받는다(짧게 잡으면 429). bash 3.2 의 `read -t` 는 정수 초만 받는다.
 
-**백업이 저장 못 한 토큰**: 풀이 오래 쉬어 access token 이 만료되면 프로필 API 로 주인을 못 확인한다. `backup_live_credentials` 는 refresh token 이 백업 칸과 같으면 넘어가고, 아니면 그 풀 설정 파일의 계정 칸에 더 새 토큰일 때만 쓰고, 그래도 못 쓰면 `BACKUP_UNSAVED=1`. `--pool-remove` 는 이때 지우지 않는다.
+**백업이 저장 못 한 토큰**: 풀이 오래 쉬어 access token 이 만료되면 프로필 API 로 주인을 못 확인한다. `backup_live_credentials` 는 refresh token 이 백업 칸과 같으면 넘어가고, 아니면 그 풀 설정 파일의 계정 칸에 더 새 토큰일 때만 쓰고, 주인을 알아냈는데 등록된 계정이 아니면 쓰지 않는다(남의 칸을 덮어 그 계정까지 잃는다). 그래도 못 쓰면 `BACKUP_UNSAVED` = 1(그 칸에 더 새 토큰이 있음) 또는 2(맡을 칸이 없는데 전환이 덮어쓸 저장소에 살아 있음). `perform_switch` 는 2 에서 멈추고 `--add-account` 나 `/logout` 을 하라고 말한다 — 2026-12-22 까지는 등록 안 한 계정으로 `/login` 해 두면 정기 점검이 그 로그인을 지웠다. 1 에서는 멈추지 않는다(전환이 곧 고치는 길일 때다). `--pool-remove` 는 둘 다에서 지우지 않는다.
 
 wrapper 스크립트(`agent-switch-lowest`, 이름은 레거시)는 `exec ... ${CRON_COMMAND}` 로 `--tick` 을 호출. `CRON_COMMAND` 상수만 바꾸면 wrapper·plist 가 `--agent-install` 재실행 시 함께 갱신됨.
 
