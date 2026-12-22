@@ -2943,9 +2943,9 @@ hourly_due() { # <이름> <분>
     slot=$(( now - now % 60 - late * 60 ))   # 이번에 할 차례였던 분의 시작
     [[ -f "$f" ]] && { read -r last < "$f" || true; }
     [[ "$last" =~ ^[0-9]+$ ]] || last=0
-    (( last < slot )) || return 1
-    # 처음(기록 없음)에는 그 분에만 한다.
-    (( late == 0 || ( late < 10 && last > 0 ) )) || return 1
+    # 처음(기록 없음)에는 그 분에만 하고, 아니면 지금부터 센다 — 적어 두지 않으면 그 분을 늘 놓치는 맥에서는 영영 시작하지 않는다.
+    if (( last == 0 && late != 0 )); then echo "$now" > "$f"; return 1; fi
+    (( last < slot && late < 10 )) || return 1
     echo "$now" > "$f"
 }
 
