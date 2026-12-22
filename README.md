@@ -312,6 +312,15 @@ rm -rf ~/.claude-switch-backup
 
 ---
 
+## 시험
+
+```bash
+bash tests/run.sh            # 전부 (묶음을 나란히, 20초 안쪽)
+bash tests/run.sh picker     # 한 묶음만
+```
+
+임시 `HOME` 에서 가짜 `curl`·`security`·`tmux`·`claude` 로 돌아 실제 계정·키체인·세션·API 에 닿지 않습니다. macOS 기본 bash 3.2 로 돕니다.
+
 ## 문제 해결
 
 **"accessToken expired; skipping"** — 해당 계정의 OAuth 토큰 만료. ccswitch 는 토큰 refresh 를 직접 수행하지 않습니다. 그 계정으로 한 번 switch 하면 Claude Code 가 다음 호출 시 refresh 합니다. picker 의 `stale` tier 가 정확히 이런 만료 계정을 우선 선택하도록 설계됨.
