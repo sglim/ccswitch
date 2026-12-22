@@ -1202,11 +1202,25 @@ reset_grant_ends() {
     echo "$ends"
 }
 
+# 초기화권을 늦어도 언제 써야 하나 — "<기한 epoch> grant|login". 로그인(refresh token)이 권보다
+# 먼저 끝나면 그 뒤엔 권을 쓸 토큰이 없으니 로그인 끝이 기한이다(2026-12-22 m6: 19번은 로그인이
+# 12-24 05:37, 권은 12-25 16:59 에 끝나 권 끝 30분 전을 기다리면 권을 버린다).
+# $1 = 권 끝 epoch, $2 = 로그인 끝(login-expiry/ 의 값 — epoch, 모르면 빈 값, 죽었으면 revoked).
+reset_grant_deadline() {
+    local ends="$1" login="$2"
+    if [[ "$login" =~ ^[0-9]+$ ]] && (( login > 0 && login < ends )); then
+        echo "$login login"
+    else
+        echo "$ends grant"
+    fi
+}
+
 # 계정 N 의 초기화권을 지금 쓸 때인가 — 까닭을 RESET_DUE_WHY 에 남긴다.
 #  ① 7d 가 차서(포화·handicap 상한) 더 못 쓴다 — 지우면 다시 쓸 수 있을 때만(5h 가 막힌 거면 소용없다).
-#  ② 권이 RESET_GRANT_LEAD 안에 끝나고 7d 가 0 이 아니다.
+#  ② 기한(reset_grant_deadline — 권 끝, 로그인이 먼저 끝나면 로그인 끝)이 RESET_GRANT_LEAD 안이고
+#     7d 가 0 이 아니다. 로그인이 이미 끝났으면 쓰지 않는다 — 10분마다 실패 기록만 남는다.
 reset_grant_due() {
-    local n="$1" five="$2" seven="$3" hc="$4" ends
+    local n="$1" five="$2" seven="$3" hc="$4" ends login="" deadline kind now
     RESET_DUE_WHY=""
     ends=$(reset_grant_ends "$n") || return 1
     [[ "$seven" =~ ^[0-9]+$ ]] && (( seven > 0 )) || return 1
@@ -1216,8 +1230,16 @@ reset_grant_due() {
         RESET_DUE_WHY="7d ${seven}% 가 차서"
         return 0
     fi
-    if (( ends - $(date +%s) <= RESET_GRANT_LEAD )); then
-        RESET_DUE_WHY="초기화권이 $(fmt_epoch "$ends" '+%m-%d %H:%M') 에 사라져서(7d ${seven}%)"
+    [[ -f "$LOGIN_EXPIRY_DIR/account-$n" ]] && { read -r login < "$LOGIN_EXPIRY_DIR/account-$n" 2>/dev/null || true; }
+    read -r deadline kind <<<"$(reset_grant_deadline "$ends" "$login")"
+    now=$(date +%s)
+    [[ "$kind" == login ]] && (( deadline <= now )) && return 1
+    if (( deadline - now <= RESET_GRANT_LEAD )); then
+        if [[ "$kind" == login ]]; then
+            RESET_DUE_WHY="로그인이 $(fmt_epoch "$deadline" '+%m-%d %H:%M') 에 끝나 그 전에(7d ${seven}%)"
+        else
+            RESET_DUE_WHY="초기화권이 $(fmt_epoch "$ends" '+%m-%d %H:%M') 에 사라져서(7d ${seven}%)"
+        fi
         return 0
     fi
     return 1
