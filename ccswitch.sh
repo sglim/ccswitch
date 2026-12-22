@@ -1052,6 +1052,36 @@ pool_eligible() {
 
 # stdin 의 gather_all_usage 행 중 지금 풀에서 고를 수 있는 것만(지금 계정은 늘 남긴다).
 filter_pool_rows() {
+    filter_pool_rows_all "${1:-}" | drop_fable_full
+}
+
+# Fable 지키기(선택, 기본 off — sequence.json 의 .settings.fableGuard). Fable 주간 한도는 전체의 절반쯤이라 Fable 을 많이 쓰면 7d 보다
+# 먼저 찬다. 그러면 7d 가 60% 대라도 Fable 세션·서브에이전트가 모두 막힌다(2026-12-23 3번: 7d 67% 에 Fable 60%, 분당 2%p).
+# 켜면 ① Fable 을 쓰는 중에 지금 계정의 Fable 이 차면 tick 이 Fable 이 남은 계정으로 옮기고 ② 그동안(30분) picker 가 Fable 이 찬
+# 계정을 후보에서 뺀다. Fable 이 남은 쓸 만한 계정이 없으면 아무것도 하지 않는다. fablePriority(먼저 고르기)와는 따로다.
+FABLE_FULL=97
+readonly FABLE_USED_FILE="$BACKUP_DIR/fable-used"
+fable_guard_on() {
+    [[ -f "$FABLE_USED_FILE" ]] && (( $(date +%s) - $(file_mtime "$FABLE_USED_FILE") < 1800 )) || return 1
+    [[ "$(jq -r '.settings.fableGuard // false' "$SEQUENCE_FILE" 2>/dev/null)" == true ]]
+}
+drop_fable_full() { # stdin/stdout = 사용량 TSV
+    local data num email five seven handicap adjusted status five_rem seven_rem extra extra_util fable rest left=0 kept="" row
+    data=$(cat)
+    if fable_guard_on; then
+        while IFS= read -r row; do
+            IFS=$'\x1f' read -r num email five seven handicap adjusted status five_rem seven_rem extra extra_util fable rest <<<"$row"
+            [[ "$fable" =~ ^[0-9]+$ ]] && (( fable >= FABLE_FULL )) && continue
+            kept+="$row"$'\n'
+            [[ "$status" == ok || "$status" == estimated ]] || continue
+            is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$handicap" || left=1
+        done <<<"$data"
+        (( left == 1 )) && data="${kept%$'\n'}"
+    fi
+    [[ -z "$data" ]] || printf '%s\n' "$data"
+}
+
+filter_pool_rows_all() {
     local current="${1:-}" row n
     while IFS= read -r row; do
         n="${row%%$'\x1f'*}"
@@ -3039,6 +3069,21 @@ warn_leftover_credentials_file() {
     echo "$stamp" > "$marker"
 }
 
+# 지금 계정 말고 Fable 이 남은 쓸 만한 계정이 있나(캐시만 본다).
+fable_elsewhere() {
+    local n five seven reset fable hc now
+    now=$(date +%s)
+    for n in $(pool_accounts); do
+        [[ "$n" != "$1" ]] && pool_eligible "$n" && [[ -f "$USAGE_CACHE_DIR/account-$n" ]] && account_has_backup "$n" "$(jq -r --arg n "$n" '.accounts[$n].email' "$SEQUENCE_FILE")" || continue
+        read -r five seven _ reset _ _ fable _ < "$USAGE_CACHE_DIR/account-$n" || true
+        [[ "$reset" =~ ^[0-9]+$ ]] && (( reset > 0 && reset <= now )) && return 0
+        hc=$(jq -r --arg n "$n" '.accounts[$n].handicap // 0' "$SEQUENCE_FILE")
+        [[ "$fable" =~ ^[0-9]+$ ]] && (( fable < FABLE_FULL )) || continue
+        is_saturated "$five" "$seven" || over_handicap_cap "$five" "$seven" "$hc" || return 0
+    done
+    return 1
+}
+
 cmd_tick_pool() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
     warn_leftover_credentials_file || true
@@ -3067,9 +3112,9 @@ cmd_tick_pool() {
         # (2026-12-11 m6: 11:38 에 access 가 몇 분 남은 7번으로 옮긴 뒤 11:43~12:37 동안 못 봐서
         # 12:23 부터 세션 7개가 주간 한도 창에 멈췄고, 12:37 정기 sweep 의 sync 에서야 옮겼다).
         # 실패하면(429 가 아닐 때) live 를 백업 칸에 옮기고 한 번 더 묻는다.
-        local util_rc=0 prev_seven="" prev_age
+        local util_rc=0 prev_seven="" prev_fable="" prev_age
         prev_age=$(usage_cache_age "$current")
-        [[ -f "$USAGE_CACHE_DIR/account-$current" ]] && { read -r _ prev_seven _ < "$USAGE_CACHE_DIR/account-$current" || true; }
+        [[ -f "$USAGE_CACHE_DIR/account-$current" ]] && { read -r _ prev_seven _ _ _ _ prev_fable _ < "$USAGE_CACHE_DIR/account-$current" || true; }
         if [[ -n "$email" ]]; then
             util=$(fetch_account_utilization "$current" "$email" 2>/dev/null) || util_rc=$?
             if (( util_rc == 1 )); then
@@ -3116,6 +3161,20 @@ cmd_tick_pool() {
                 reason="Emergency: Account-$current saturated (5h=${five}% 7d=${seven}%)"
             elif over_handicap_cap "$five" "$seven" "$hc"; then
                 reason="Handicap cap: Account-$current at 5h=${five}% 7d=${seven}% + handicap ${hc} >= 100"
+            fi
+            # Fable 이 오르고 있으면 쓰는 중이다. 차기 직전이면 Fable 이 남은 계정으로 옮긴다(켠 맥만, drop_fable_full).
+            local fable
+            fable=$(echo "$util" | awk '{print $7}')
+            if [[ "$fable" =~ ^[0-9]+$ && "$prev_fable" =~ ^[0-9]+$ ]] && (( fable > prev_fable )); then
+                touch "$FABLE_USED_FILE"
+                if (( prev_age >= 30 && prev_age <= 600 )); then
+                    rise=$(( ((fable - prev_fable) * 60 + prev_age - 1) / prev_age ))
+                    (( rise <= 7 )) || rise=7
+                    FABLE_FULL=$(( FABLE_FULL - rise ))
+                fi
+            fi
+            if [[ -z "$reason" && "$fable" =~ ^[0-9]+$ ]] && (( fable >= FABLE_FULL )) && fable_guard_on && fable_elsewhere "$current"; then
+                reason="Emergency: Account-$current Fable limit nearly used (Fable ${fable}%, 7d ${seven}%)"
             fi
             # 초기화권이 남았으면 옮기지 않고 쓴다 — 7d 가 지워져 이 계정을 계속 쓴다.
             if [[ -n "$reason" ]] && reset_grant_due "$current" "$five" "$seven" "$hc" \

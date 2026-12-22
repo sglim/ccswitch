@@ -20,7 +20,7 @@ case "$url" in
   *reset_rate_limits*) read -r nat pct left ends < "$E/usage/$n"; if [ "$left" -gt 0 ]; then echo "$nat 0 0 $ends" > "$E/usage/$n"; body='{"result":"reset","resets_left":0}'; else body='{"result":"already_used"}'; fi;;
   *usage*) read -r nat pct left ends < "$E/usage/$n"
      if [ "$nat" = 429 ]; then code=429; body='{"error":{"type":"rate_limit_error"}}'
-     else body="{\"five_hour\":null,\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
+     else body="{\"five_hour\":null,\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[{\"group\":\"weekly\",\"kind\":\"weekly_scoped\",\"percent\":$(cat "$E/fable-$n" 2>/dev/null || echo 0),\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
 esac
 [ -n "$hdr" ] && : > "$hdr"; if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
 [ -n "$fmt" ] && printf '%s' "$code"; exit 0
@@ -88,6 +88,22 @@ fast 96 540 97 0; is "천천히 오르면 97% 에서는 머문다" 1 "$(cur)"
 fast 40 60 60 1; is "빨라도 아직 멀면 머문다" "1 60" "$(cur) $(cut -d' ' -f2 "$E/usage/1")"
 fast 90 60 95 0; is "아무리 빨라도 95% 아래로는 낮추지 않는다(95 에서 옮김)" 2 "$(cur)"
 fast 88 60 94 0; is "94% 는 머문다" 1 "$(cur)"
+
+# Fable 지키기: 7d 는 남았는데 Fable 이 먼저 찬다
+fb() { # 켬(true/false) 1번앞Fable 1번Fable 2번Fable 3번Fable [1번 7d%]
+    setup 1; u 1 $((100*H)) ${6:-60} 1 $((72*H)); u 2 $((90*H)) 5 1 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); rm -f "$FABLE_USED_FILE"
+    jq --argjson g $1 '.settings.fableGuard=$g' "$SEQUENCE_FILE" > "$E/seq" && cp "$E/seq" "$SEQUENCE_FILE"
+    echo $3 > "$E/fable-1"; echo $4 > "$E/fable-2"; echo $5 > "$E/fable-3"; local n
+    for n in 2 3; do ( fetch_account_utilization $n a$n@x ) >/dev/null 2>&1; done
+    echo "0 ${6:-60} 0 $(( $(date +%s) + 100*H )) false 0 $2" > "$USAGE_CACHE_DIR/account-1"; touch -t "$(date -v-60S '+%Y%m%d%H%M.%S')" "$USAGE_CACHE_DIR/account-1"; tick; }
+fb true 93 95 0 0; is "Fable 이 분당 2%p 오르며 95% 면 Fable 이 남은 계정으로 옮긴다(권은 쓰지 않는다)" "2 " "$(cur) $(grep reset_rate "$E/calls")"
+fb false 93 99 0 0; is "끄면(기본) 예전 그대로 머문다" "1 " "$(cur) $(cat "$E/log")"
+fb true 93 95 99 0; is "Fable 이 찬 2번은 건너뛰고 3번으로" 3 "$(cur)"
+fb true 93 95 99 99; is "Fable 이 남은 계정이 없으면 머문다" "1 " "$(cur) $(cat "$E/log")"
+fb true 99 99 0 0; is "Fable 을 안 쓰는 중이면(오르지 않음) 머문다" 1 "$(cur)"
+fb true 60 62 0 0; is "아직 멀면 머문다" 1 "$(cur)"
+fb true 93 95 0 0; ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1; is "옮긴 뒤 정기 점검이 와도 되돌아가지 않는다" 2 "$(cur)"
+rm -f "$E"/fable-* "$FABLE_USED_FILE"
 
 # 조회가 막힌 동안 상태줄이 적은 값(live-usage/<7d 리셋>)으로 본다
 blocked() { # 마지막으로 본 7d%, 몇 분 전, 상태줄 값, [리셋이 다르면 1]
