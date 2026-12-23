@@ -258,11 +258,31 @@ echo "---"
 echo "ccswitch — cache only (no API call) | color=#888888 size=10"
 echo "---"
 
+nums=$(jq -r '.accounts | keys | map(tonumber) | sort | .[]' "$SEQUENCE_FILE")
+
+# 명령줄 표와 같이: 5h 제한이 있는 계정이 하나도 없으면(five-hour/none-… 기록) 5h 두 칸을 뺀다.
+with_five=0
+while IFS=$'\t' read -r num email; do
+    [[ -s "$CACHE_DIR/account-$num" && ! -f "$BACKUP_DIR/five-hour/none-$num-$email" ]] && with_five=1
+done < <(jq -r '.accounts | to_entries[] | [.key, .value.email // ""] | @tsv' "$SEQUENCE_FILE")
+
+# 7d 를 지우는 초기화권이 남았으면 그 권이 끝나는 때(~12-25 16:59). ccswitch 가 reset-grant/account-N 에 「id 끝epoch」로 남긴다.
+grant_cell() {
+    local id end f="$BACKUP_DIR/reset-grant/account-$1"
+    [[ -f "$f" ]] && { read -r id end < "$f" || true; }
+    if [[ "${end:-}" =~ ^[0-9]+$ ]] && (( end > now )); then
+        date -r "$end" '+~%m-%d %H:%M' 2>/dev/null || date -d "@$end" '+~%m-%d %H:%M'
+    else
+        echo "—"
+    fi
+}
+
 # Column header
-printf '%s\n' "  # Email                              5h%  5h-rst   7d%  7d-rst  Fable   Ext | font=Menlo size=11 trim=false"
+five_hdr=""
+(( with_five )) && five_hdr="  5h%  5h-rst "
+printf '%s\n' "  # Email                            ${five_hdr}  7d%  7d-rst  Fable   Ext  Reset | font=Menlo size=11 trim=false"
 
 # Per-account rows
-nums=$(jq -r '.accounts | keys | map(tonumber) | sort | .[]' "$SEQUENCE_FILE")
 while read -r num; do
     [[ -z "$num" ]] && continue
     email=$(jq -r --arg n "$num" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
@@ -299,11 +319,12 @@ while read -r num; do
         else
             fbl_disp="—"
         fi
-        line=$(printf '%s %2s %-32s %3s%%  %-6s  %3s%%  %-6s  %5s  %s' \
-            "$prefix" "$num" "${email:0:32}" \
-            "${five:-0}" "$(fmt_rem "$five_rem")" \
+        five_cells=""
+        (( with_five )) && five_cells=$(printf ' %3s%%  %-6s ' "${five:-0}" "$(fmt_rem "$five_rem")")
+        line=$(printf '%s %2s %-32s%s %3s%%  %-6s  %5s  %-4s %s' \
+            "$prefix" "$num" "${email:0:32}" "$five_cells" \
             "${seven:-0}" "$(fmt_rem "$seven_rem")" \
-            "$fbl_disp" "$ext_disp")
+            "$fbl_disp" "$ext_disp" "$(grant_cell "$num")")
     else
         line=$(printf '%s %2s %-32s   (no cache yet)' "$prefix" "$num" "${email:0:32}")
     fi
