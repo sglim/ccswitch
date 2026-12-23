@@ -4592,7 +4592,7 @@ cmd_relogin_tg_run() {
 }
 
 # 계정 N 의 조직을 「개인/단체 — 「이름」」으로. 같은 메일이 개인·단체 두 조직에 있을 수 있어서
-# (예: sglim@unitblack.co.kr 은 개인 Max 와 단체 Unitblack 둘 다) 로그인 때 고를 조직을 밝힌다.
+# (예: me@example.com 이 개인 Max 와 회사 단체 둘 다) 로그인 때 고를 조직을 밝힌다.
 # 종류(organizationType)가 비어 있는 설정이 있어 그때는 이름이 「메일's Organization」인지로 가른다.
 account_org_kind() {
     local n="$1" email="$2" name type
