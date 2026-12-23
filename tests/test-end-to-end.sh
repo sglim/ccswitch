@@ -191,4 +191,16 @@ stranger 1; kc "$(tok 1 | jq -c '.claudeAiOauth|=(.refreshToken="Rold"|.accessTo
 is "백업에 더 새것이 있는 옛 토큰은 막지 않는다" "R1 R2" "$(read_account_credentials 1 a1@x | rt) $(live)"
 stranger 1; kc "$(newer 1 | jq -c '.claudeAiOauth|=(.refreshToken="Rnew"|.accessToken="")')"; ( cmd_switch_to 2 ) > "$E/log" 2>&1
 is "주인을 못 알아낸 새 토큰은 예전처럼 설정 파일의 칸에 담고 옮긴다" "Rnew R2" "$(read_account_credentials 1 a1@x | rt) $(live)"
+
+# 비워진 로그인 — Claude Code 는 refresh token 이 거절되면 토큰을 빈 문자열로 비운다. 만료 시각도 해시도 없어 멀쩡한 줄 알았다(2026-12-23).
+BLANK='{"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0,"refreshTokenExpiresAt":0}}'
+blank_live() { setup 1; u 1 $((100*H)) 40 0 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); "$WORK/bin/security" add-generic-password -s "Claude Code-credentials" -a "$USER" -w "$BLANK"; }
+blank_live; tick
+is "지금 계정의 로그인이 비워지면 매분 점검이 바로 옮긴다" "2 1" "$(cur) $(grep -c 'Login expired: Account-1' "$E/log")"
+is "비워진 값이 백업 칸을 덮지 않는다" R1 "$(read_account_credentials 1 a1@x | jq -r .claudeAiOauth.refreshToken)"
+blank_live; write_account_credentials 1 a1@x "$(tok 1 | jq -c '.claudeAiOauth.expiresAt=1000')"; tick
+is "백업 칸의 access 까지 만료됐어도 옮긴다" 2 "$(cur)"
+blank_live; write_account_credentials 2 a2@x "$BLANK"; tick
+is "칸이 비워진 계정으로는 옮기지 않는다" 3 "$(cur)"
+is "refresh token 칸이 아예 없는 옛 자격증명은 죽은 것으로 보지 않는다" 1 "$(refresh_expired '{"claudeAiOauth":{"accessToken":"A"}}'; echo $?)"
 for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E

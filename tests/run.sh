@@ -17,10 +17,16 @@ if (( $# == 0 )); then
     exit "$rc"
 fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/ccswitch-test.XXXXXX")
-mkdir -p "$WORK/home" "$WORK/bin"
+mkdir -p "$WORK/home" "$WORK/bin" "$WORK/none"
 REAL_TMUX=$(command -v tmux || true)
 SOCK="ccswitch-test-$$"
-export HOME="$WORK/home" USER="${USER:-$(id -un)}" PATH="$WORK/bin:$PATH"
+export HOME="$WORK/home" USER="${USER:-$(id -un)}" PATH="$WORK/bin:$WORK/none:$PATH"
+# 가짜를 끼우지 않은 채 부르면 진짜 대신 이것이 받아 실패한다. 2026-12-23 가짜를 치운 뒤에 붙인 시험이 진짜 security·curl 을 불렀다
+# (HOME 이 임시 폴더라 키체인을 못 찾아 실제 로그인은 무사했다).
+for x in security curl osascript terminal-notifier claude ssh tmux crontab launchctl; do
+    printf '#!/bin/sh\necho "$(basename "$0") $1" >> "%s/real-calls"\nexit 97\n' "$WORK" > "$WORK/none/$x"
+done
+chmod +x "$WORK"/none/*
 trap '[[ -n "$REAL_TMUX" ]] && "$REAL_TMUX" -L "$SOCK" kill-server 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # shellcheck disable=SC1091
@@ -42,5 +48,6 @@ for f in "$ROOT"/tests/test-*.sh; do
     # shellcheck disable=SC1090
     source "$f"
 done
+[[ ! -s "$WORK/real-calls" ]] || { FAIL=$((FAIL+1)); echo "  ✗ 가짜를 끼우지 않고 부른 도구:"; sort "$WORK/real-calls" | uniq -c; }
 echo "통과 $PASS · 실패 $FAIL"
 (( FAIL == 0 ))

@@ -1708,6 +1708,8 @@ refresh_expired() {
     local refresh_ms
     refresh_ms=$(jq -r '.claudeAiOauth.refreshTokenExpiresAt // 0' <<<"$1" 2>/dev/null || echo 0)
     [[ "$refresh_ms" =~ ^[0-9]+$ ]] && (( refresh_ms > 0 && refresh_ms / 1000 <= $(date +%s) )) && return 0
+    # Claude Code 는 refresh token 이 거절되면 토큰을 빈 문자열로 비운다. 만료 시각도 해시도 없어 따로 본다(칸이 아예 없는 옛 것은 아니다).
+    jq -e '.claudeAiOauth.refreshToken == ""' <<<"$1" >/dev/null 2>&1 && return 0
     refresh_revoked "$1"
 }
 
