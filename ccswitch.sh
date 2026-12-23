@@ -844,8 +844,9 @@ creds_owner() {
             return 0
         fi
     fi
-    owner=$(curl -s -m 10 "https://api.anthropic.com/api/oauth/profile" \
-        -H "Authorization: Bearer $token" -H "anthropic-beta: oauth-2025-04-20" 2>/dev/null \
+    # 토큰은 ps 에 안 보이게 -K - 로 넘긴다.
+    owner=$(curl -s -m 10 -K - "https://api.anthropic.com/api/oauth/profile" \
+        -H "anthropic-beta: oauth-2025-04-20" 2>/dev/null < <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
         | jq -r 'select(.account.uuid and .organization.uuid) | [.account.uuid, .organization.uuid] | @tsv' 2>/dev/null || true)
     [[ -n "$owner" ]] || return 0
     if (( exp > now_ms )); then
@@ -1581,15 +1582,15 @@ fetch_account_utilization() {
         echo "  [Account-$account_num $email] mktemp failed" >&2
         return 1
     }
-    status=$(curl -sS --max-time "$USAGE_API_TIMEOUT" \
+    # 토큰은 ps 에 안 보이게 -K - 로 넘긴다.
+    status=$(curl -sS --max-time "$USAGE_API_TIMEOUT" -K - \
         -D "$hdrs_file" \
         -o "$body_file" \
         -w "%{http_code}" \
-        -H "Authorization: Bearer $access_token" \
         -H "anthropic-beta: $USAGE_API_BETA" \
         -H "User-Agent: $USAGE_API_UA" \
         -H "x-app: cli" \
-        "$USAGE_API_URL?cedar_ember=1" 2>/dev/null) || {
+        "$USAGE_API_URL?cedar_ember=1" 2>/dev/null < <(printf 'header = "Authorization: Bearer %s"\n' "$access_token")) || {
         /bin/rm -f "$body_file" "$hdrs_file"
         echo "  [Account-$account_num $email] usage API request failed (network/timeout)" >&2
         return 1

@@ -11,8 +11,8 @@ S
 cat > "$WORK/bin/curl" <<'C'
 #!/bin/bash
 E="$CC_E2E"; out="" hdr="" fmt="" auth="" url="" k=0
-while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; -D) hdr=$2; shift 2;; -w) fmt=$2; shift 2;; -H) case "$2" in Authorization*) auth=$2;; esac; shift 2;; -K) k=1; shift 2;; -m|--max-time|-X|--data) shift 2;; http*) url=$1; shift;; *) shift;; esac; done
-if [ $k = 1 ]; then in=$(cat); auth=$(grep -o 'Bearer [^"]*' <<<"$in"); url=$(grep -o 'https[^"]*' <<<"$in"); fi
+while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2;; -D) hdr=$2; shift 2;; -w) fmt=$2; shift 2;; -H) case "$2" in Authorization*) echo "토큰이 명령줄에 있다" >> "$E/leak";; esac; shift 2;; -K) k=1; shift 2;; -m|--max-time|-X|--data) shift 2;; http*) url=$1; shift;; *) shift;; esac; done
+if [ $k = 1 ]; then in=$(cat); auth=$(grep -o 'Bearer [^"]*' <<<"$in"); u=$(grep -o 'https[^"]*' <<<"$in"); url=${u:-$url}; fi
 n=${auth##*Bearer T}; echo "$n ${url##*/}" >> "$E/calls"; code=200
 iso() { date -u -r $(( $(date +%s) + $1 )) '+%Y-%m-%dT%H:%M:%S.123456+00:00'; }
 case "$url" in
@@ -203,4 +203,5 @@ is "백업 칸의 access 까지 만료됐어도 옮긴다" 2 "$(cur)"
 blank_live; write_account_credentials 2 a2@x "$BLANK"; tick
 is "칸이 비워진 계정으로는 옮기지 않는다" 3 "$(cur)"
 is "refresh token 칸이 아예 없는 옛 자격증명은 죽은 것으로 보지 않는다" 1 "$(refresh_expired '{"claudeAiOauth":{"accessToken":"A"}}'; echo $?)"
+is "토큰을 명령줄로 넘기지 않는다(ps 에 보인다)" 0 "$(cat "$E/leak" 2>/dev/null | wc -l | tr -d ' ')"
 for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E
