@@ -4836,6 +4836,20 @@ reset_claims_forward() {
 
 # hub 에서만: 텔레그램 답장을 읽어 코드를 그 맥의 기다리는 로그인에 넣는다.
 # 답장이 아니어도 기다리는 로그인이 하나뿐이면 그쪽으로 간다. $1 = 오래 기다리기(초).
+# 다른 도구가 이 봇으로 물어 둔 것이 있으면(tg-ask/open 파일) 그 대화에 온 글을 원문 그대로 tg-ask/replies.jsonl 에 남기고 👀 를 단다.
+# getUpdates 는 한 곳에서만 부를 수 있어, 여기서 남기지 않으면 답을 읽을 길이 없다. 로그인 코드 꼴(긴 한 덩어리)은 남기지 않는다.
+# 파일이 없으면 아무것도 하지 않는다.
+tg_ask_keep() {
+    local dir="$BACKUP_DIR/tg-ask" lines line
+    [[ -f "$dir/open" ]] || return 0
+    lines=$(jq -c --arg chat "$TG_CHAT" '.result[]? | .message | select((.chat.id | tostring) == $chat)
+        | select((.text // "") | gsub("\\s"; "") | test("^[A-Za-z0-9_#.-]{20,}$") | not)
+        | {id: .message_id, date, reply_to: (.reply_to_message.message_id // null), text: (.text // .caption // "(글이 아닌 것)")}' <<<"$1" 2>/dev/null) || return 0
+    [[ -n "$lines" ]] || return 0
+    ( umask 077; printf '%s\n' "$lines" >> "$dir/replies.jsonl" )
+    while IFS= read -r line; do tg_react "$(jq -r .id <<<"$line")" "👀"; done <<<"$lines"
+}
+
 relogin_tg_poll() {
     tg_is_hub && tg_load || return 0
     local off_file="$BACKUP_DIR/telegram-offset" off=0 resp uid chat mid text rmid rtext
@@ -4843,6 +4857,7 @@ relogin_tg_poll() {
     [[ "$off" =~ ^[0-9]+$ ]] || off=0
     resp=$(tg_api getUpdates --data-urlencode "offset=$(( off + 1 ))" --data-urlencode "timeout=${1:-0}" \
         --data-urlencode 'allowed_updates=["message"]') || return 0
+    tg_ask_keep "$resp" || true
     while IFS=$'\x1f' read -r uid chat mid text rmid rtext; do
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
         echo "$uid" > "$off_file"

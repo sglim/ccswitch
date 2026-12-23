@@ -144,6 +144,13 @@ yes "멈춘 ssh 를 끊는다" test $(( SECONDS - t0 )) -lt 8 -a "$rc" -ne 0
 tg_load() { TG_CHAT=1; }; tg_api() { cat "$K/tg"; }
 echo '{"ok":false,"error_code":429}' > "$K/tg"; out=$(tg_send 글); is "텔레그램이 거절하면 실패다" "1:" "$?:$out"
 echo '{"ok":true,"result":{"message_id":77}}' > "$K/tg"; out=$(tg_send 글); is "보내지면 글 번호를 준다" "0:77" "$?:$out"
-eval "$(sed -n '/^tg_load() {/,/^}/p; /^tg_api() {/,/^}/p' "$ROOT/ccswitch.sh")"
+# 물어 둔 것이 있을 때만 답을 원문 그대로 남긴다
+tg_is_hub() { return 0; }; tg_api() { echo "$*" >> "$K/api"; [[ "$1" == getUpdates ]] && cat "$K/tg"; return 0; }; A="$BACKUP_DIR/tg-ask"; mkdir -p "$A"
+jq -cn '{ok:true,result:[{update_id:5,message:{message_id:11,date:100,chat:{id:1},text:"1 제출해\n고마워"}},{update_id:6,message:{message_id:12,date:101,chat:{id:2},text:"남의 방"}},{update_id:7,message:{message_id:13,date:102,chat:{id:1},text:"abcdefghij0123456789KLMN#xyz"}}]}' > "$K/tg"
+relogin_tg_poll 0 >/dev/null 2>&1; is "묻지 않았으면 아무 글도 남기지 않는다" 0 "$(cat "$A/replies.jsonl" 2>/dev/null | wc -l | tr -d ' ')"
+: > "$A/open"; : > "$K/api"; relogin_tg_poll 0 >/dev/null 2>&1
+is "물었으면 그 대화의 글만 줄바꿈까지 그대로 남기고, 로그인 코드는 남기지 않는다" '11|1 제출해\n고마워' "$(jq -r '"\(.id)|\(.text|tojson[1:-1])"' "$A/replies.jsonl")"
+is "읽었다는 표시를 그 글에만 단다 · 파일은 나만 읽는다" "1 600" "$(grep -c 'setMessageReaction.*message_id=11 ' "$K/api") $(stat -f %Lp "$A/replies.jsonl")"
+eval "$(sed -n '/^tg_load() {/,/^}/p; /^tg_api() {/,/^}/p; /^tg_is_hub() {/,/^}/p' "$ROOT/ccswitch.sh")"
 
 unset -f sleep cc; for x in security claude curl osascript terminal-notifier; do /bin/rm -f "$WORK/bin/$x"; done; hash -r
