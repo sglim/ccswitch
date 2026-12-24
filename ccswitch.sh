@@ -543,13 +543,10 @@ ensure_org_info() {
     org_name=$(echo "$cfg" | jq -r '.oauthAccount.organizationName // ""')
     [[ -n "$org_uuid" ]] || return
 
-    local updated
-    updated=$(jq --arg num "$account_num" --arg ou "$org_uuid" --arg on "$org_name" '
+    seq_update --arg num "$account_num" --arg ou "$org_uuid" --arg on "$org_name" '
         .accounts[$num].organizationUuid = $ou |
         .accounts[$num].organizationName = $on
-    ' "$SEQUENCE_FILE")
-
-    write_json "$SEQUENCE_FILE" "$updated"
+    '
 }
 
 # Resolve identifier to account number.
@@ -658,6 +655,16 @@ write_json() {
     fi
 
     chmod 600 "$temp_file" && mv -f "$temp_file" "$file" || { rm -f "$temp_file"; return 1; }
+}
+
+# sequence.json 을 고친다: seq_update [jq 인자…] '<필터>'. 읽고 고쳐 쓰는 사이에 남이 쓴 것을 덮지 않게 잠근다 — 잠그지 않으면 전환이
+# 쓰는 사이 --add-login 이 더한 계정이 사라진다. 10초 안에 못 잡으면 잠그지 않고 쓴다(전환이 멈추는 것보다 낫다).
+seq_update() {
+    local updated locked=0 rc=0
+    acct_lock sequence 10 && locked=1
+    updated=$(jq "$@" "$SEQUENCE_FILE") && write_json "$SEQUENCE_FILE" "$updated" || rc=1
+    (( locked == 0 )) || acct_unlock sequence
+    return "$rc"
 }
 
 # 비밀이 든 파일을 통째로 바꿔 쓴다 — 쓰다 끊기거나 디스크가 차도 옛것이 남는다.
@@ -1128,13 +1135,12 @@ filter_pool_rows_all() {
 
 # 풀 쪽 .pools[p].active 기록(표시용). default 풀은 예전처럼 activeAccountNumber.
 set_pool_active() {
-    local n="$1" updated
+    local n="$1"
     if [[ "$POOL" == "default" ]]; then
-        updated=$(jq --arg n "$n" '.activeAccountNumber = ($n | tonumber)' "$SEQUENCE_FILE")
+        seq_update --arg n "$n" '.activeAccountNumber = ($n | tonumber)'
     else
-        updated=$(jq --arg p "$POOL" --arg n "$n" '.pools[$p].active = ($n | tonumber)' "$SEQUENCE_FILE")
+        seq_update --arg p "$POOL" --arg n "$n" '.pools[$p].active = ($n | tonumber)'
     fi
-    write_json "$SEQUENCE_FILE" "$updated"
 }
 
 # 풀이 둘 이상이면 「Pools: default(~/.claude)=1 · work(~/.claude-work)=4」 한 줄.
@@ -2472,8 +2478,7 @@ cmd_add_account() {
     write_account_credentials "$account_num" "$current_email" "$current_creds"
     write_account_config "$account_num" "$current_email" "$current_config"
 
-    local updated_sequence
-    updated_sequence=$(jq \
+    seq_update \
         --arg num "$account_num" \
         --arg email "$current_email" \
         --arg uuid "$current_account_uuid" \
@@ -2490,9 +2495,7 @@ cmd_add_account() {
         .sequence += [$num | tonumber] |
         .activeAccountNumber = ($num | tonumber) |
         .lastUpdated = $now
-    ' "$SEQUENCE_FILE")
-
-    write_json "$SEQUENCE_FILE" "$updated_sequence"
+    '
 
     local label
     label=$(format_org_label "$current_org_name" "$current_org_uuid" "$current_email")
@@ -2562,14 +2565,11 @@ cmd_remove_account() {
     rm -f "$BACKUP_DIR/expiry-notified/account-${account_num}"
     
     # Update sequence.json
-    local updated_sequence
-    updated_sequence=$(jq --arg num "$account_num" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    seq_update --arg num "$account_num" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
         del(.accounts[$num]) |
         .sequence = (.sequence | map(select(. != ($num | tonumber)))) |
         .lastUpdated = $now
-    ' "$SEQUENCE_FILE")
-    
-    write_json "$SEQUENCE_FILE" "$updated_sequence"
+    '
     
     echo "Account-$account_num ($email) has been removed"
 }
@@ -3539,15 +3539,12 @@ cmd_set_fable_handicap() {
     if [[ -z "$email" ]]; then
         echo "Error: Account-$account_num does not exist"; exit 1
     fi
-    local updated
-    updated=$(jq --arg num "$account_num" --argjson pct "$percent" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    if ! seq_update --arg num "$account_num" --argjson pct "$percent" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
         .accounts[$num].fableHandicap = $pct |
         .lastUpdated = $now
-    ' "$SEQUENCE_FILE")
-    if [[ -z "$updated" ]]; then
+    '; then
         echo "Error: failed to update $SEQUENCE_FILE"; exit 1
     fi
-    printf '%s\n' "$updated" > "$SEQUENCE_FILE"
     if (( percent >= 100 )); then
         echo "Account-$account_num ($email) Fable handicap = ${percent} — 이 계정의 Fable 은 가장 마지막에 사용됩니다."
     elif (( percent == 0 )); then
@@ -3599,16 +3596,13 @@ cmd_fable_priority() {
             ;;
     esac
 
-    local updated
-    updated=$(jq --argjson v "$want" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    if ! seq_update --argjson v "$want" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
         .settings = ((.settings // {}) | .fablePriority = $v) |
         .lastUpdated = $now
-    ' "$SEQUENCE_FILE")
-    if [[ -z "$updated" ]]; then
+    '; then
         echo "Error: failed to update $SEQUENCE_FILE"
         exit 1
     fi
-    printf '%s\n' "$updated" > "$SEQUENCE_FILE"
 
     if [[ "$want" == "true" ]]; then
         echo "Fable priority: ON — Fable 여유가 남은 계정을 우선 선택합니다."
@@ -3650,13 +3644,10 @@ cmd_set_handicap() {
         exit 1
     fi
 
-    local updated
-    updated=$(jq --arg num "$account_num" --argjson pct "$percent" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    seq_update --arg num "$account_num" --argjson pct "$percent" --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
         .accounts[$num].handicap = $pct |
         .lastUpdated = $now
-    ' "$SEQUENCE_FILE")
-
-    write_json "$SEQUENCE_FILE" "$updated"
+    '
     echo "Set handicap for Account-$account_num ($email): ${percent}%"
 }
 
@@ -3991,9 +3982,7 @@ perform_switch() {
 
     # Step 4: Update state
     set_pool_active "$target_account"
-    local updated_sequence
-    updated_sequence=$(jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.lastUpdated = $now' "$SEQUENCE_FILE")
-    write_json "$SEQUENCE_FILE" "$updated_sequence"
+    seq_update --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.lastUpdated = $now'
     acct_unlock "$target_account"
     acct_unlock "switch-$POOL"
 
@@ -4390,10 +4379,10 @@ cmd_add_login() {
     n=$(get_next_account_number)
     write_account_credentials "$n" "$email" "$new" || exit 1
     write_account_config "$n" "$email" "$cfg"
-    write_json "$SEQUENCE_FILE" "$(jq --arg num "$n" --arg email "$email" --arg uuid "$uuid" --arg ou "$org" --arg on "$oname" \
+    seq_update --arg num "$n" --arg email "$email" --arg uuid "$uuid" --arg ou "$org" --arg on "$oname" \
         --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
         .accounts[$num] = {email: $email, uuid: $uuid, organizationUuid: $ou, organizationName: $on, added: $now} |
-        .sequence += [$num | tonumber] | .lastUpdated = $now' "$SEQUENCE_FILE")"
+        .sequence += [$num | tonumber] | .lastUpdated = $now'
     label=$(format_org_label "$oname" "$org" "$email")
     echo "✅ Added Account $n: $email ($label) — 지금 계정은 그대로다."
 }
@@ -5440,10 +5429,8 @@ cmd_pool_set() {
         jq -e --arg n "$n" '.accounts[$n]' "$SEQUENCE_FILE" >/dev/null || { echo "Error: Account-$n 이 없다"; exit 1; }
         nums+=("$n")
     done
-    local updated
-    updated=$(jq --arg p "$name" --argjson a "$(printf '%s\n' "${nums[@]}" | jq -s 'map(tonumber)')" \
-        '.pools[$p] = ((.pools[$p] // {}) + {accounts: $a})' "$SEQUENCE_FILE")
-    write_json "$SEQUENCE_FILE" "$updated"
+    seq_update --arg p "$name" --argjson a "$(printf '%s\n' "${nums[@]}" | jq -s 'map(tonumber)')" \
+        '.pools[$p] = ((.pools[$p] // {}) + {accounts: $a})'
     echo "풀 '$name' 계정: ${nums[*]}"
 }
 
@@ -5500,9 +5487,8 @@ cmd_pool_add() {
     # (4.x 는 ~ 만 남긴다). 그러면 상대 경로가 되어 풀 폴더를 못 찾는다.
     # 변수로 넘기면 두 버전 모두 ~ 하나만 들어간다(2026-10 보고).
     local tilde='~'
-    local rel="${dir/#$HOME/$tilde}" updated
-    updated=$(jq --arg p "$name" --arg d "$rel" '.pools[$p] = {dir: $d, accounts: []}' "$SEQUENCE_FILE")
-    write_json "$SEQUENCE_FILE" "$updated"
+    local rel="${dir/#$HOME/$tilde}"
+    seq_update --arg p "$name" --arg d "$rel" '.pools[$p] = {dir: $d, accounts: []}'
     cmd_pool_set "$name" "$@"
 
     # 쓸 수 있는 첫 계정(다른 풀이 안 쓰고 백업이 있는 것)으로 전환해 폴더에 로그인 정보를 넣는다.
@@ -5537,9 +5523,7 @@ cmd_pool_remove() {
     fi
     security delete-generic-password -s "$(dir_keychain_service "$dir")" -a "$USER" >/dev/null 2>&1 || true
     rm -f "$dir/.credentials.json"
-    local updated
-    updated=$(jq --arg p "$name" 'del(.pools[$p])' "$SEQUENCE_FILE")
-    write_json "$SEQUENCE_FILE" "$updated"
+    seq_update --arg p "$name" 'del(.pools[$p])'
     echo "풀 '$name' 을 지웠다. 로그인 정보는 백업 칸으로 옮기고 $dir 에서는 지웠다(폴더는 남김)."
 }
 

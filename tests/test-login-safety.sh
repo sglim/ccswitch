@@ -125,6 +125,16 @@ is "1번 칸도 그대로다" R1 "$(slot 1)"
 begin; write_json "$SEQUENCE_FILE" "" > /dev/null
 is "빈 내용으로 설정을 덮지 않는다(2026-11-30)" 3 "$(jq '.accounts|length' "$SEQUENCE_FILE")"
 
+# 두 프로세스가 함께 고쳐도 한쪽 것이 사라지지 않는다(잠금은 프로세스마다라 따로 띄운다)
+begin; "$BASH" -c 'source "$1"; set +e; eval "$(declare -f write_json | sed "1s/write_json/really_write/")"
+    write_json() { sleep 2; really_write "$@"; }; seq_update ".settings.slow = \"느린 쪽\""' _ "$ROOT/ccswitch.sh" & slow=$!
+/bin/sleep 1; cc --set-handicap 1 7 > /dev/null 2>&1; wait "$slow"
+is "읽고 쓰는 사이에 남이 쓴 것을 덮지 않는다" "느린 쪽 7" "$(jq -r '"\(.settings.slow) \(.accounts["1"].handicap)"' "$SEQUENCE_FILE")"
+is "잠금을 남기지 않는다" 0 "$(count 'lock.*')"
+( acct_lock() { return 1; }; seq_update '.settings.x = 1' ); is "잠금을 못 잡아도 쓴다(전환이 멈추지 않는다)" 1 "$(jq .settings.x "$SEQUENCE_FILE")"
+no "필터가 틀리면 실패다" eval "seq_update '.accounts[' 2>/dev/null"
+is "틀린 필터가 파일을 건드리지 않는다" 1 "$(jq .settings.x "$SEQUENCE_FILE")"
+
 # 다시 로그인
 begin; ( relogin_store 2 a2@x U2 O2 "$(tk NEW $far)" 0 ) > "$K/out" 2>&1
 is "주인 조회가 안 되면 «다른 계정»이라 하지 않는다" "R2 1" "$(slot 2) $(grep -c '프로필 조회 실패' "$K/out")"
