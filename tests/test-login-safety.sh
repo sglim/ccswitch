@@ -151,6 +151,9 @@ relogin_tg_poll 0 >/dev/null 2>&1; is "묻지 않았으면 아무 글도 남기�
 : > "$A/open"; : > "$K/api"; relogin_tg_poll 0 >/dev/null 2>&1
 is "물었으면 그 대화의 글만 줄바꿈까지 그대로 남기고, 로그인 코드는 남기지 않는다" '11|1 제출해\n고마워' "$(jq -r '"\(.id)|\(.text|tojson[1:-1])"' "$A/replies.jsonl")"
 is "읽었다는 표시를 그 글에만 단다 · 파일은 나만 읽는다" "1 600" "$(grep -c 'setMessageReaction.*message_id=11 ' "$K/api") $(stat -f %Lp "$A/replies.jsonl")"
+echo '{"ok":true,"result":[]}' > "$K/tg"; asked() { : > "$K/api"; relogin_tg_poll 0 >/dev/null 2>&1; grep -oE 'offset=[0-9]+' "$K/api"; }
+echo 97836946 > "$BACKUP_DIR/telegram-offset"; a=$(asked); touch -t "$(date -v-7d +%Y%m%d%H%M)" "$BACKUP_DIR/telegram-offset"
+is "한 주 가까이 받은 글이 없으면 읽은 자리를 버리고 처음부터 묻는다" "offset=97836947 offset=1" "$a $(asked)"
 eval "$(sed -n '/^tg_load() {/,/^}/p; /^tg_api() {/,/^}/p; /^tg_is_hub() {/,/^}/p' "$ROOT/ccswitch.sh")"
 
 unset -f sleep cc; for x in security claude curl osascript terminal-notifier; do /bin/rm -f "$WORK/bin/$x"; done; hash -r

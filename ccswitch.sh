@@ -4855,6 +4855,9 @@ relogin_tg_poll() {
     local off_file="$BACKUP_DIR/telegram-offset" off=0 resp uid chat mid text rmid rtext
     [[ -f "$off_file" ]] && read -r off < "$off_file"
     [[ "$off" =~ ^[0-9]+$ ]] || off=0
+    # 텔레그램은 한 주 넘게 새 글이 없으면 번호를 아무 데서나 다시 매긴다 — 옛 번호로 물으면 그보다 작은 새 글을 읽지도 않고
+    # 지운다. 마지막으로 받은 지 엿새가 넘었으면 처음부터 묻는다(이미 받은 글은 텔레그램이 다시 주지 않는다).
+    [[ -z "$(/usr/bin/find "$off_file" -mmin +8640 2>/dev/null)" ]] || off=0
     resp=$(tg_api getUpdates --data-urlencode "offset=$(( off + 1 ))" --data-urlencode "timeout=${1:-0}" \
         --data-urlencode 'allowed_updates=["message"]') || return 0
     tg_ask_keep "$resp" || true
