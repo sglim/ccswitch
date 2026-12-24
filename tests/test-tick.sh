@@ -44,6 +44,21 @@ is "때가 되면(놓친 것도) 점검한다" 점검 "$(SWEEP_DUE=1 cmd_tick_po
 is "아니면 하지 않는다" "" "$(SWEEP_DUE=0 cmd_tick_pool)"
 unset SWEEP_DUE
 
+# 5h 창이 막혔는지
+full() { five_hour_full "$@" && echo 막힘 || echo 열림; }
+is "5h 가 찼고 풀리기 전" 막힘 "$(full 99 2000 1000)"
+is "아직 덜 찼다" 열림 "$(full 98 2000 1000)"
+is "풀릴 때가 지났다" 열림 "$(full 100 1000 1000)"
+is "5h 제한이 없는 계정(풀리는 때 0)" 열림 "$(full 0 0 1000)"
+is "값을 모르면 막혔다고 하지 않는다" 열림 "$(full - "" 1000)"
+
+# 7d 가 방금 새로 채워진 계정으로는, 5h 창이 열려 있을 때만 옮긴다
+( pool_eligible() { :; }; account_has_backup() { :; }; cmd_switch_to() { echo "옮김 $1"; }
+  now=$(date +%s); echo '{"accounts":{"8":{"email":"a8@x"}},"sequence":[8]}' > "$SEQUENCE_FILE"
+  move() { echo "$1 51 $2 $(( now - 5 )) false 0 0" > "$USAGE_CACHE_DIR/account-8"; SWEEP_DUE=0 cmd_tick_pool | grep -c '옮김 8'; }
+  echo "$(move 99 $(( now + 9000 ))) $(move 40 $(( now + 9000 ))) $(move 99 $(( now - 60 )))" ) > "$WORK/fast"
+is "5h 가 막힌 계정은 두고, 여유가 있거나 풀린 계정으로는 옮긴다" "0 1 1" "$(cat "$WORK/fast")"
+
 # 초기화권 알림: 못 보낸 것은 다음 분에 다시 보낸다
 relogin_tg_host() { :; }; tg_send() { [[ -f "$WORK/tg-down" ]] && return 1; echo "$1" >> "$WORK/sent"; echo 1; }
 : > "$WORK/sent"; echo "12-25 ♻️ 1번" > "$RESET_CLAIM_LOG"; touch "$WORK/tg-down"

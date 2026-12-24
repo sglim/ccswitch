@@ -120,6 +120,12 @@ is_saturated() {
     return 1
 }
 
+# 5h 창이 찼고 아직 풀리지 않았나. 풀릴 때가 지난 값은 옛 창의 것이라 보지 않는다.
+five_hour_full() { # <5h%> <5h 풀리는 epoch> <지금 epoch>
+    [[ "$1" =~ ^[0-9]+$ && "$2" =~ ^[0-9]+$ ]] || return 1
+    (( $1 >= EMERGENCY_FIVE && $2 > $3 ))
+}
+
 # handicap 상한: handicap 이 있는 계정은 raw(숫자인 창의 max) + handicap >= 100 이면
 # 더 쓰지 않는다 — 그 계정에 남겨 둘 몫이다(같이 쓰는 Claude 채팅 등). picker 의
 # blocked-handicap·tick 의 매분 점검·hysteresis 우회가 모두 이 함수를 쓴다.
@@ -3318,6 +3324,14 @@ cmd_tick_pool() {
             nemail=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
             if ! account_has_backup "$n" "$nemail"; then
                 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Account-$n 7d window just reset but has no backup credentials or its login expired — skipping fast-path."
+                continue
+            fi
+            # 7d 가 새로 채워져도 5h 창은 따로 막혀 있다. 그리로 옮기면 모든 세션이 한도 창에 멈춘다
+            # (2026-12-25 m6: 07:42 에 5h 99% 로 떠난 계정에 08:00 7d 리셋으로 되돌아가 6분 동안 세션 7개가 멈췄다).
+            local nfive nfive_reset
+            read -r nfive _ nfive_reset _ < "$ncache" || true
+            if five_hour_full "$nfive" "$nfive_reset" "$now_s"; then
+                echo "[$(date '+%Y-%m-%d %H:%M:%S')] Account-$n 7d window just reset but its 5h window is ${nfive}% until $(fmt_epoch "$nfive_reset" '+%H:%M') — skipping fast-path."
                 continue
             fi
             nfable=$(awk '{print $7}' "$ncache" 2>/dev/null)
