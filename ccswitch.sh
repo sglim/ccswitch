@@ -1472,15 +1472,18 @@ claim_reset_grant() {
     # 같은 계정을 쓰는 다른 맥이 방금 썼을 수 있다(두 맥이 같은 때 상한에 닿는다). 다시 조회해 7d 가 내려가 있으면 된 것이다 —
     # 실패로 보면 비워진 계정을 두고 옮기고, «못 썼습니다» 글까지 나간다.
     if [[ "$result" == already_used && "$before" =~ ^[0-9]+$ ]]; then
-        local again
-        if again=$(fetch_account_utilization "$n" "$email" "$cred" 2>/dev/null); then
+        # 막 비워진 값은 몇 초 늦게 나온다 — 두 맥이 같은 순간에 쓰면 첫 조회는 옛 값이다(2026-12-25 16:29).
+        local again i
+        for i in 1 2 3 4; do
+            (( i == 1 )) || sleep 5
+            again=$(fetch_account_utilization "$n" "$email" "$cred" 2>/dev/null) || continue
             again=$(/usr/bin/awk '{print $2}' <<<"$again")
             if [[ "$again" =~ ^[0-9]+$ ]] && (( again + 20 < before )); then
                 /bin/rm -f "$f" "$f.tried"
                 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Account-$n reset grant was already used on another machine — 7d ${before}% → ${again}%, staying."
                 return 0
             fi
-        fi
+        done
     fi
     # 이미 썼거나 대상이 아니면 권을 지운다 — 다음 조회가 맞는 값으로 다시 채운다.
     case "$result" in already_used|ineligible|unavailable) /bin/rm -f "$f" ;; esac

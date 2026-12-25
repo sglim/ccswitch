@@ -17,8 +17,9 @@ n=${auth##*Bearer T}; echo "$n ${url##*/}" >> "$E/calls"; code=200
 iso() { date -u -r $(( $(date +%s) + $1 )) '+%Y-%m-%dT%H:%M:%S.123456+00:00'; }
 case "$url" in
   *profile*) body="{\"account\":{\"uuid\":\"U$n\"},\"organization\":{\"uuid\":\"O$n\"}}";;
-  *reset_rate_limits*) [ -f "$E/raced" ] && { read -r nat pct left ends < "$E/usage/$n"; echo "$nat $(cat "$E/raced") 0 $ends" > "$E/usage/$n"; }; read -r nat pct left ends < "$E/usage/$n"; if [ "$left" -gt 0 ]; then echo "$nat 0 0 $ends" > "$E/usage/$n"; body='{"result":"reset","resets_left":0}'; else body='{"result":"already_used"}'; fi;;
+  *reset_rate_limits*) [ -f "$E/raced" ] && { read -r nat pct left ends < "$E/usage/$n"; echo "$nat $(cat "$E/raced") 0 $ends" > "$E/usage/$n"; echo "$pct" > "$E/old"; cp "$E/lag" "$E/lag-left" 2>/dev/null; }; read -r nat pct left ends < "$E/usage/$n"; if [ "$left" -gt 0 ]; then echo "$nat 0 0 $ends" > "$E/usage/$n"; body='{"result":"reset","resets_left":0}'; else body='{"result":"already_used"}'; fi;;
   *usage*) read -r nat pct left ends < "$E/usage/$n"
+     read -r lag 2>/dev/null < "$E/lag-left" && [ "$lag" -gt 0 ] && { pct=$(cat "$E/old"); echo $((lag-1)) > "$E/lag-left"; }
      if [ "$nat" = 429 ]; then code=429; body='{"error":{"type":"rate_limit_error"}}'
      else body="{\"five_hour\":null,\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[{\"group\":\"weekly\",\"kind\":\"weekly_scoped\",\"percent\":$(cat "$E/fable-$n" 2>/dev/null || echo 0),\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
 esac
@@ -93,9 +94,14 @@ fast 88 60 94 0; is "94% 는 머문다" 1 "$(cur)"
 echo 1 > "$E/raced"; HC1=20 setup 1; u 1 $((100*H)) 80 1 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
 is "다른 맥이 이미 비웠으면 그대로 머문다" "1 1" "$(cur) $(grep -c 'already used on another machine' "$E/log")"
 no "«못 썼습니다» 글을 남기지 않는다" test -s "$BACKUP_DIR/reset-claims.log"
+sleep() { echo "$1" >> "$E/slept"; }   # 다시 묻기 전에 기다리는 것
+echo 2 > "$E/lag"; HC1=20 setup 1; u 1 $((100*H)) 80 1 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
+is "비워진 값이 늦게 나와도(두 번은 옛 값) 기다려 다시 보고 머문다" "1 1 2" "$(cur) $(grep -c 'already used on another machine' "$E/log") $(grep -c '^5$' "$E/slept")"
+no "그때도 «못 썼습니다» 글을 남기지 않는다" test -s "$BACKUP_DIR/reset-claims.log"
+/bin/rm "$E/lag" "$E/lag-left"
 echo 80 > "$E/raced"; HC1=20 setup 1; u 1 $((100*H)) 80 1 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
 is "이미 썼다는데 그대로 80% 면 상한을 지켜 옮긴다" "2 1" "$(cur) $(grep -c '못 썼습니다' "$BACKUP_DIR/reset-claims.log")"
-/bin/rm "$E/raced"
+/bin/rm "$E/raced"; unset -f sleep
 
 # 로그인이 곧 끝나는 지금 계정을 떠나 연장되게 한다(선택)
 ending() { # 설정 시간, 1번 로그인 남은 시간, 2번, 3번

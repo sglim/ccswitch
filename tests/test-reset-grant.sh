@@ -68,7 +68,7 @@ yes "맞는 조직·권으로 부른다" grep -q '"grant_id":"full-test"' "$WORK
 yes "주소에 그 계정의 조직" grep -q 'organizations/org-3/reset_rate_limits' "$WORK/curl-in"
 no  "토큰이 인자(ps 에 보임)에 없다" grep -q FAKE "$WORK/curl-args"
 grant 3 $((now+72*H)); cache 3 99 $((now+100*H)); echo '{"result":"already_used"}' > "$WORK/reply"
-no  "이미 쓴 권이면 실패" claim_reset_grant 3 "시험이라"
+sleep() { :; }; no  "이미 쓴 권이면 실패" claim_reset_grant 3 "시험이라"; unset -f sleep
 no  "이미 쓴 권은 기록에서 지운다" test -f "$RESET_GRANT_DIR/account-3"
 is  "못 썼으면 캐시는 그대로" 99 "$(awk '{print $2}' "$USAGE_CACHE_DIR/account-3")"
 grant 3 $((now+72*H)); echo '{"result":"reset"}' > "$WORK/reply"
