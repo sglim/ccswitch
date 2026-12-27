@@ -76,7 +76,8 @@ mkband my-private "$WORK/s-band.txt"; mkband remote "$WORK/s-band.txt" ssh
 sleep 1
 name_of() { local p; for p in $1; do "$WORK/bin/tmux" display-message -p -t "$p" '#{window_name}'; done | sort | tr '\n' ' '; }
 : > "$WORK/tmux-calls"
-found=$(unstick_find "$WORK/bin/tmux")
+# launchd 가 부를 때처럼 언어 설정과 TMUX 없이 — 그때 tmux 는 -F 로 낸 탭과 한글을 _ 로 바꾼다.
+found=$(export LC_ALL=C; unset TMUX; unstick_find "$WORK/bin/tmux")
 is "칸을 한 번에 훑는다(tmux 호출 수)" 2 "$(grep -c x "$WORK/tmux-calls")"
 is "창이 뜬 칸만 고른다" "draft new old " "$(name_of "$(grep -v band: <<<"$found")")"
 is "띠가 보이는 칸을 따로 고른다(ssh·private 은 보지 않음)" "auto band banddraft popup slow yesno " "$(name_of "$(sed -n 's/^band://p' <<<"$found")")"

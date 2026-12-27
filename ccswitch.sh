@@ -2973,12 +2973,13 @@ unstick_has_room() {
 # tmux 가 10초 안에 답하지 않으면 이번 분은 넘어간다.
 unstick_find() {
     local tm="$1" p cmd names args=()
-    while IFS=$'\t' read -r p cmd names; do
+    while read -r p cmd names; do
         unstick_pane_ok "$cmd" "$names" || continue
         # 번호를 글로 넣으면 display-message 가 「%12」 를 시각 서식으로 읽어 % 를 지운다.
         args+=(display-message -p -t "$p" '@@unstick-pane #{pane_id}' \; capture-pane -p -t "$p" \;)
+    # 칸 사이는 빈칸으로 나눈다. launchd 에는 LANG 이 없어 tmux 가 탭을 _ 로 바꾼다(한 칸도 못 읽게 된다).
     done < <(perl -e 'alarm 10; exec @ARGV' "$tm" list-panes -a \
-        -F $'#{pane_id}\t#{pane_current_command}\t#{session_name} #{window_name} #{pane_current_path}' 2>/dev/null)
+        -F '#{pane_id} #{pane_current_command} #{session_name} #{window_name} #{pane_current_path}' 2>/dev/null)
     (( ${#args[@]} > 0 )) || return 0
     perl -e 'alarm 10; exec @ARGV' "$tm" "${args[@]}" 2>/dev/null | /usr/bin/awk '
         function flush(  i, stop, credits, band) {
