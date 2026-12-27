@@ -210,4 +210,38 @@ blank_live; write_account_credentials 2 a2@x "$BLANK"; tick
 is "칸이 비워진 계정으로는 옮기지 않는다" 3 "$(cur)"
 is "refresh token 칸이 아예 없는 옛 자격증명은 죽은 것으로 보지 않는다" 1 "$(refresh_expired '{"claudeAiOauth":{"accessToken":"A"}}'; echo $?)"
 is "토큰을 명령줄로 넘기지 않는다(ps 에 보인다)" 0 "$(cat "$E/leak" 2>/dev/null | wc -l | tr -d ' ')"
+# 리셋 직전에만 handicap 을 낮춘다(.settings.handicapRelease = 남겨 둘 %p)
+M=60
+rel() { # <지금 계정> <1번 리셋까지 초> <1번 7d> [handicap] — 1번이 handicap 계정
+    HC1=${4:-10} setup $1; rm -f "$HANDICAP_RELEASE_DIR"/*; jq '.settings.handicapRelease=3' "$SEQUENCE_FILE" > "$E/seq" && cat "$E/seq" > "$SEQUENCE_FILE"
+    u 1 $2 $3 0 $((72*H)); u 2 $((6*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H))
+    for n in 1 2 3; do ( fetch_account_utilization $n a$n@x ) >/dev/null 2>&1; done; : > "$E/calls"
+}
+aged() { touch -t "$(date -v-$2S '+%Y%m%d%H%M.%S')" "$USAGE_CACHE_DIR/account-$1"; }
+rel 1 $((50*M)) 93; tick; is "리셋 50분 전이면 원래 상한(90%)을 넘겨도 머문다" 1 "$(cur)"
+rel 1 $((70*M)) 90; tick; is "70분 전이면 아직 90% 에서 떠난다" 2 "$(cur)"
+rel 1 $((110*M)) 80 20; tick; is "handicap 20 은 두 시간 전부터 낮춘다" 1 "$(cur)"
+rel 1 $((130*M)) 80 20; tick; is "그보다 앞이면 80% 에서 떠난다" 2 "$(cur)"
+rel 1 $((50*M)) 97; tick; is "3%p 를 남기고 97% 에서 떠난다" 2 "$(cur)"
+u 1 $((49*M)) 96 0 $((72*H)); ( fetch_account_utilization 1 a1@x ) > /dev/null 2>&1; tick; tick
+is "한 번 떠나면 그 리셋까지 돌아오지 않는다" 2 "$(cur)"
+( cmd_switch_lowest ) > "$E/log" 2>&1; is "정기 점검도 다시 데려오지 않는다" 2 "$(cur)"
+u 1 $((168*H)) 0 0 $((72*H)); ( fetch_account_utilization 1 a1@x ) > /dev/null 2>&1
+is "리셋되면 원래 handicap 이다" 10 "$(handicap_now 1 10 "$(awk '{print $4}' "$USAGE_CACHE_DIR/account-1")")"
+rel 2 $((50*M)) 90; tick; is "90% 에서 떠났던 계정이 풀리면 정기 점검 전에 돌아온다" "1 1" "$(cur) $(grep -c 'Handicap release: Account-1' "$E/log")"
+rel 2 $((70*M)) 90; tick; is "풀리기 전에는 돌아오지 않고 조회도 하지 않는다" "2 0" "$(cur) $(grep -c '^1 ' "$E/calls")"
+rel 2 $((50*M)) 90; u 1 $((50*M)) 98 0 $((72*H)); tick; is "캐시는 90% 여도 지금 98% 면 돌아오지 않는다" "2 0" "$(cur) $(grep -c '^3 ' "$E/calls")"
+rel 2 $((50*M)) 90; echo 429 > "$E/usage/1"; tick; is "지금 값을 못 보면 돌아오지 않는다" 2 "$(cur)"
+u 1 $((50*M)) 90 0 $((72*H)); tick; is "다음 분에 보이면 돌아온다" 1 "$(cur)"
+rel 2 $((50*M)) 90; write_account_credentials 1 a1@x "$(tok 1 | jq -c '.claudeAiOauth.refreshTokenExpiresAt=1000')"; tick; : > "$E/calls"; tick
+is "옮길 수 없는 계정이면 매분 모든 계정을 다시 조회하지 않는다" "2 0" "$(cur) $(grep -c '^3 ' "$E/calls")"
+rel 1 $((50*M)) 93; aged 1 100; echo 429 > "$E/usage/1"; tick; is "1분 남짓 못 본 것은 괜찮다" 1 "$(cur)"
+rel 1 $((50*M)) 93; aged 1 240; echo 429 > "$E/usage/1"; tick; is "3분 넘게 못 보면 원래 상한 위에서는 떠난다" 2 "$(cur)"
+u 1 $((49*M)) 93 0 $((72*H)); ( fetch_account_utilization 1 a1@x ) > /dev/null 2>&1; tick; is "그 뒤 다시 보여도 돌아오지 않는다" 2 "$(cur)"
+rel 1 $((50*M)) 93; r=$(awk '{print $4}' "$USAGE_CACHE_DIR/account-1"); now3=$(handicap_now 1 10 "$r"); aged 1 240
+is "오래된 값으로는 낮추지 않는다" "3 10" "$now3 $(handicap_now 1 10 "$r")"
+rel 1 $((50*M)) 80; aged 1 240; echo 429 > "$E/usage/1"; tick; is "원래 상한 아래면 못 봐도 예전처럼 머문다" 1 "$(cur)"
+rel 1 $((50*M)) 92; aged 1 60; u 1 $((50*M)) 95 0 $((72*H)); tick; is "1분에 3%p 씩 차면 97% 를 기다리지 않는다" 2 "$(cur)"
+HC1=10 setup 1; rm -f "$HANDICAP_RELEASE_DIR"/*; u 1 $((50*M)) 90 0 $((72*H)); u 2 $((6*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick; tick
+is "설정하지 않은 맥은 예전 그대로다" "2 0" "$(cur) $(grep -c 'Handicap release' "$E/log")"
 for x in security curl osascript terminal-notifier claude; do rm -f "$WORK/bin/$x"; done; hash -r; unset CC_E2E

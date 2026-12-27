@@ -1297,6 +1297,36 @@ get_next_account_number() {
 # 뜨지 않는다 — 그래서 ccswitch 가 직접 쓴다(2026-12-09). 머리글(User-Agent·x-app)이 Claude Code 와
 # 같아야 한다 — 아니면 모든 계정이 eligible=false·ineligible_reason="surface" 로 온다.
 # 다루는 것은 7d(seven_day)를 지우는 권뿐이다. Fable 권(seven_day_overage_included 만 지움)은 두고 본다.
+# handicap 을 7d 리셋 직전에만 낮춘다(선택 — .settings.handicapRelease = 그래도 남겨 둘 %p, 없으면 안 함). 채팅에 쓸 몫으로
+# 남긴 것도 리셋되면 버려진다. 1 마다 6분 전부터(10 은 1시간, 20 은 2시간) 한 계단으로 낮추고, 리셋되면 저절로 돌아온다.
+# 낮춘 상한에 닿아 한 번 떠나면 그 리셋까지 다시 낮추지 않는다(handicap-release/account-N = "<리셋 epoch> done") — 오가지 않게.
+readonly HANDICAP_RELEASE_DIR="$BACKUP_DIR/handicap-release"
+readonly HANDICAP_RELEASE_FRESH=180   # 이보다 오래된 값으로는 낮추지 않는다 — 못 보는 사이 남길 몫까지 쓴다
+handicap_release_mark() { # <번호> <7d 리셋 epoch> → 그 리셋에 남긴 표시(done · 돌아오려 한 횟수). 없으면 빈 값
+    local at="" what=""
+    [[ -f "$HANDICAP_RELEASE_DIR/account-$1" ]] && { read -r at what < "$HANDICAP_RELEASE_DIR/account-$1" || true; }
+    # 같은 리셋도 응답마다 1초쯤 다를 수 있다.
+    [[ "$at" =~ ^[0-9]+$ ]] && (( at - $2 < 3600 && $2 - at < 3600 )) && echo "$what"
+    return 0
+}
+set_handicap_release_mark() { # <번호> <7d 리셋 epoch> <표시>
+    /bin/mkdir -p "$HANDICAP_RELEASE_DIR" 2>/dev/null && echo "$2 $3" > "$HANDICAP_RELEASE_DIR/account-$1"
+}
+handicap_release_keep() { # <번호> <handicap> <7d 리셋 epoch> → 지금 낮출 값, 낮출 때가 아니면 실패
+    local keep left
+    [[ "$2" =~ ^[0-9]+$ && "$3" =~ ^[0-9]+$ ]] && (( $2 > 0 )) || return 1
+    left=$(( $3 - $(date +%s) ))
+    (( left > 0 && left <= $2 * 360 )) || return 1
+    keep=$(jq -r '.settings.handicapRelease // 0' "$SEQUENCE_FILE" 2>/dev/null)
+    [[ "$keep" =~ ^[0-9]+$ ]] && (( keep > 0 && keep < $2 )) || return 1
+    [[ "$(handicap_release_mark "$1" "$3")" != "done" ]] || return 1
+    echo "$keep"
+}
+handicap_now() { # <번호> <handicap> <7d 리셋 epoch> → 지금 적용할 handicap
+    local keep
+    if keep=$(handicap_release_keep "$@") && (( $(usage_cache_age "$1") <= HANDICAP_RELEASE_FRESH )); then echo "$keep"; else echo "$2"; fi
+}
+
 readonly RESET_GRANT_DIR="$BACKUP_DIR/reset-grant"
 # 권이 끝나기 이만큼 전부터는 7d 가 조금이라도 있으면 쓴다 — 버리느니 쓴다.
 readonly RESET_GRANT_LEAD=1800
@@ -1932,6 +1962,7 @@ gather_all_usage() {
             # in the picker.
             five_rem=$(( five_reset > now ? five_reset - now : 0 ))
             seven_rem=$(( seven_reset > now ? seven_reset - now : 0 ))
+            handicap=$(handicap_now "$num" "$handicap" "$seven_reset")
             # Adjusted utilization = max(5h, 7d) + handicap - urgency_bonus.
             #
             # raw component: whichever window is tighter is the binding
@@ -3136,6 +3167,42 @@ fable_elsewhere() {
     return 1
 }
 
+# 지금 계정을 낮춘 handicap 으로 원래 상한 위에서 쓰고 있는데 값이 오래됐나. 그렇다면 이 리셋에는 더 낮추지 않게 적는다.
+handicap_release_blind() {
+    local five="" seven="" reset="" hc
+    [[ -f "$USAGE_CACHE_DIR/account-$1" ]] && { read -r five seven _ reset _ < "$USAGE_CACHE_DIR/account-$1" || true; }
+    hc=$(get_account_handicap "$1")
+    handicap_release_keep "$1" "$hc" "$reset" >/dev/null && over_handicap_cap "$five" "$seven" "$hc" || return 1
+    (( $(usage_cache_age "$1") > HANDICAP_RELEASE_FRESH )) || return 1
+    set_handicap_release_mark "$1" "$reset" "done"
+}
+
+# 원래 handicap 때문에 못 쓰던 계정이 리셋 직전이라 풀렸으면 정기 점검(한 시간에 한 번)을 기다리지 않고 다시 고른다.
+# 어디로 갈지는 picker 가 정한다. 조회가 막히는 등으로 못 옮기면 5분 간격으로 세 번까지만 — 매번 모든 계정을 조회한다.
+handicap_release_return() { # <지금 계정>
+    local n email five seven reset hc keep tries
+    for n in $(pool_accounts); do
+        [[ "$n" != "$1" ]] && pool_eligible "$n" && [[ -f "$USAGE_CACHE_DIR/account-$n" ]] || continue
+        five="" seven="" reset=""
+        read -r five seven _ reset _ < "$USAGE_CACHE_DIR/account-$n" || true
+        hc=$(get_account_handicap "$n")
+        keep=$(handicap_release_keep "$n" "$hc" "$reset") || continue
+        over_handicap_cap "$five" "$seven" "$hc" && ! over_handicap_cap "$five" "$seven" "$keep" || continue
+        tries=$(handicap_release_mark "$n" "$reset"); [[ "$tries" =~ ^[0-9]+$ ]] || tries=0
+        (( tries < 3 )) || continue
+        (( tries == 0 || $(date +%s) - $(file_mtime "$HANDICAP_RELEASE_DIR/account-$n") >= 300 )) || continue
+        # 캐시는 한 시간 묵었을 수 있다 — 지금 값을 보고도 쓸 수 있을 때만.
+        email=$(jq -r --arg n "$n" '.accounts[$n].email // ""' "$SEQUENCE_FILE")
+        read -r five seven _ reset _ < <(fetch_account_utilization "$n" "$email" 2>/dev/null) || continue
+        ! over_handicap_cap "$five" "$seven" "$keep" || continue
+        set_handicap_release_mark "$n" "$reset" "$(( tries + 1 ))"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Handicap release: Account-$n resets in $(( (reset - $(date +%s)) / 60 ))m at 7d=${seven}% — handicap ${hc} counts as ${keep} until then; picking again."
+        CCSWITCH_HYSTERESIS_DELTA=0 cmd_switch_lowest
+        return 0
+    done
+    return 1
+}
+
 cmd_tick_pool() {
     [[ -f "$SEQUENCE_FILE" ]] || return 0
     warn_leftover_credentials_file || true
@@ -3200,8 +3267,10 @@ cmd_tick_pool() {
             # 다시 묻지 않는다 — 매분 전 계정 조회(429 위험)가 된다. 리셋은 아래 7d fast
             # path(캐시만 봄)와 정기 sweep 이 잡는다.
             # handicap 상한도 매분 본다 — 정기 sweep 에서만 보면 한 시간 동안 상한을 넘겨 쓴다.
-            local hc reason="" rise
-            hc=$(jq -r --arg n "$current" '.accounts[$n].handicap // 0' "$SEQUENCE_FILE")
+            local hc full_hc seven_reset reason="" rise=0
+            full_hc=$(get_account_handicap "$current")
+            seven_reset=$(echo "$util" | awk '{print $4}')
+            hc=$(handicap_now "$current" "$full_hc" "$seven_reset")
             # 빠르게 차는 중이면 다음 점검(1분 뒤) 전에 100% 에 닿아 세션들이 한도 창에 멈춘다. 앞 점검에서 오른 만큼 문턱을 낮춘다(95 까지).
             # 이 tick 의 모든 판단(초기화권·picker)이 같은 문턱을 쓴다 — 여기만 낮추면 picker 가 지금 계정을 다시 고른다.
             if [[ "$prev_seven" =~ ^[0-9]+$ ]] && (( prev_age >= 30 && prev_age <= 600 && seven > prev_seven )); then
@@ -3209,11 +3278,15 @@ cmd_tick_pool() {
                 (( rise <= 4 )) || rise=4
                 (( EMERGENCY_SEVEN - rise >= 95 )) && EMERGENCY_SEVEN=$(( EMERGENCY_SEVEN - rise ))
             fi
+            # 리셋 직전이라 낮춘 handicap 은 남길 몫이 얼마 없다 — 빠르게 차는 중이면 그만큼 먼저 떠난다.
+            local slack=0
+            (( hc < full_hc && rise > 1 )) && slack=$(( rise - 1 ))
             if is_saturated "$five" "$seven"; then
                 reason="Emergency: Account-$current saturated (5h=${five}% 7d=${seven}%)"
-            elif over_handicap_cap "$five" "$seven" "$hc"; then
+            elif over_handicap_cap "$five" "$(( seven + slack ))" "$hc"; then
                 reason="Handicap cap: Account-$current at 5h=${five}% 7d=${seven}% + handicap ${hc} >= 100"
             fi
+            [[ -n "$reason" ]] && (( hc < full_hc )) && set_handicap_release_mark "$current" "$seven_reset" "done"
             # Fable 이 오르고 있으면 쓰는 중이다. 차기 직전이면 Fable 이 남은 계정으로 옮긴다(켠 맥만, drop_fable_full).
             local fable
             fable=$(echo "$util" | awk '{print $7}')
@@ -3241,8 +3314,18 @@ cmd_tick_pool() {
                 fi
                 return 0
             fi
+        # 낮춘 handicap 으로 원래 상한을 넘겨 쓰는 중에 값을 못 보게 되면(429) 바로 떠난다 — 남길 몫까지 쓰게 된다.
+        elif [[ -n "$email" ]] && handicap_release_blind "$current" && ! emergency_on_hold "$current"; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Handicap release: no usage reading for Account-$current in $(( $(usage_cache_age "$current") / 60 ))m — leaving before it eats into the reserve."
+            CCSWITCH_HYSTERESIS_DELTA=0 cmd_switch_lowest
+            if [[ "$(identify_current_account)" == "$current" ]]; then
+                echo "$current $(date +%s)" > "$(emergency_hold_file)"
+            fi
+            return 0
         fi
     fi
+
+    if handicap_release_return "$current"; then return 0; fi
 
     # 초기화권: 캐시만 보고(조회 없이) 쓸 때가 된 권을 쓴다 — 쉬는 계정이 찼거나 권이 곧 끝난다.
     # 7d 가 이미 리셋된 캐시(옛 사용량)는 보지 않는다 — 0 인 계정에 권을 버리게 된다.
