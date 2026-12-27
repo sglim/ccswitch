@@ -1,4 +1,42 @@
-# 한도 고르기 창 풀기 — 따로 띄운 tmux 서버의 가짜 칸으로 시험한다.
+# 한도 고르기 창과 한도 띠 풀기 — 가리는 것은 순수함수로, 누르고 넣는 것은 따로 띄운 tmux 서버의 가짜 칸으로 시험한다.
+rule='────────────────────'
+screen() { printf '⏺ 앞에 한 일\n%s\n\n%s\n❯ %s\n%s\n%s\n  [Opus] │ 폴더\n  ⏵⏵ bypass permissions on%s\n' "$1" "$rule" "$2" "$rule" "$3" "${4:-}"; }
+b_wrap='  ⚠ Usage limit reached · wrapping up · limit resets 9:10am · clau.de/wrap-up · /usage-credits to keep using Claude Code'
+b_plain='  ⚠ Usage limit reached · limit resets 9:10am · clau.de/wrap-up'
+b_auto="$b_plain"$'\n    Continuing automatically at 9:10am · esc to cancel · /usage-credits to continue now'
+t_auto='∷ Usage limit reached · set to continue automatically at 9:10am'
+is "넣는 두 글에 숫자가 없다" "" "$(tr -cd '0-9' <<<"$UNSTICK_NUDGE$UNSTICK_BAND_NUDGE")"
+yes "띠: 마무리(wrapping up)" unstick_is_band "$(screen '✻ Sautéed for 3m 31s · done' '' "$b_wrap")"
+yes "띠: 시각만" unstick_is_band "$(screen '' '' "$b_plain")"
+yes "띠: 저절로 이어 감(set to · Continuing automatically at)" unstick_is_band "$(screen "$t_auto" '' "$b_auto")"
+yes "띠: Continuing automatically at 줄만" unstick_is_band "$(screen "$t_auto" '' "${b_auto#*$'\n'}")"
+no "띠가 있어도 도는 중(걸린 시간)" unstick_is_band "$(screen '✽ Herding… (9s · ↓ 400 tokens)' '' "$b_plain")"
+no "띠가 있어도 요약하는 중" unstick_is_band "$(screen '✢ Compacting conversation… (5m 9s)' '' "$b_wrap")"
+no "띠가 있어도 도는 중(esc to interrupt)" unstick_is_band "$(screen '' '' "$b_wrap" ' · esc to interrupt')"
+no "이어 간 뒤 위에 남은 글" unstick_is_band "$(screen "$t_auto" '' '')"
+no "답에 띠 글을 옮겨 적음" unstick_is_band "$(screen "$b_plain" '' '')"
+no "입력창에 띠 글을 쓰던 중" unstick_is_band "$(screen '' "$b_plain" '')"
+no "한도에 가까워졌다는 알림" unstick_is_band "$(screen '' '' '  Approaching usage limit · resets 9:10am')"
+no "확인 창(Yes/No)" unstick_is_band "$(printf '%s\n Bash command\n Do you want to proceed?\n❯ 1. Yes\n  2. No\n%s\n%s\n' "$rule" "$rule" "$b_plain")"
+no "확인 창 위에 옛 입력창" unstick_is_band "$(printf '%s\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\n' "$(screen '' '' "$b_plain")")"
+no "한도 고르기 창(이것은 1번으로 닫는 쪽)" unstick_is_band "$(cat "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt")"
+no "빈 화면" unstick_is_band ""
+yes "claude 칸" unstick_pane_ok claude "main work /home/u/repo"
+yes "판 번호로 보이는 claude 칸" unstick_pane_ok 2.1.358 "main work /home/u/repo"
+no "ssh 칸" unstick_pane_ok ssh "main work /home/u/repo"
+no "셸 칸" unstick_pane_ok zsh "main work /home/u/repo"
+no "창 이름이 private" unstick_pane_ok claude "main private /home/u/repo"
+no "세션 이름이 Private" unstick_pane_ok claude "Private work /home/u/repo"
+no "폴더가 private" unstick_pane_ok claude "main work /Users/private/repo"
+echo "23 14 0" > "$USAGE_CACHE_DIR/account-31"; yes "여유 있는 계정" unstick_has_room 31
+echo "- 14 0" > "$USAGE_CACHE_DIR/account-31"; yes "5h 창이 안 열린 계정" unstick_has_room 31
+echo "95 14 0" > "$USAGE_CACHE_DIR/account-31"; no "5h 가 찬 계정" unstick_has_room 31
+echo "10 99 0" > "$USAGE_CACHE_DIR/account-31"; no "7d 가 찬 계정" unstick_has_room 31
+echo "10 14 0" > "$USAGE_CACHE_DIR/account-31"; touch -t 202001010000 "$USAGE_CACHE_DIR/account-31"; no "오래 못 본 계정" unstick_has_room 31
+no "모르는 계정" unstick_has_room 32
+no "지금 계정을 모름" unstick_has_room ""
+rm -f "$USAGE_CACHE_DIR/account-31"
+
 if [[ -z "$REAL_TMUX" ]]; then echo "  (tmux 가 없어 건너뜀)"; return 0; fi
 printf '#!/bin/sh\necho x >> "%s/tmux-calls"\nexec "%s" -L "%s" "$@"\n' "$WORK" "$REAL_TMUX" "$SOCK" > "$WORK/bin/tmux"
 chmod +x "$WORK/bin/tmux"; hash -r
@@ -7,7 +45,22 @@ cat > "$WORK/pane.sh" <<'P'
 stty -echo -icanon min 1 2>/dev/null
 cat "$1"; IFS= read -r -n 1 k; echo "$k" > "$2.key"; printf '\033[2J\033[H❯ %s' "$3"; IFS= read -r line; echo "$line" > "$2.typed"; sleep 60
 P
-mk() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "/bin/bash '$WORK/pane.sh' '$2' '$WORK/$1' '${3:-}'"; }
+# 칸에서 도는 프로그램 이름이 claude 로 보이게 bash 를 그 이름으로 복사해 쓴다.
+mkdir -p "$WORK/fake"; cp "$BASH" "$WORK/fake/claude"
+mk() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${4:-claude}' '$WORK/pane.sh' '$2' '$WORK/$1' '${3:-}'"; }
+# 띠가 뜬 가짜 칸: 화면을 보여 주고, 들어온 줄을 적은 뒤 입력창을 비운다. slow 면 첫 Enter 를 놓쳐 글이 입력창에 남는다.
+cat > "$WORK/band.sh" <<'P'
+draw() { printf '\033[2J\033[H'; cat "$1"; printf '\033[%s;3H%s' "$(grep -n '^❯' "$1" | cut -d: -f1)" "$2"; }
+draw "$1" ''; held=''
+if [ "$3" = popup ]; then IFS= read -r -n 5 k; stty -echo; printf '\033[2J\033[H❯ 1. Yes\n  2. No\n'; fi   # 글을 받는 사이 확인 창이 뜬다
+while IFS= read -r line; do
+    if [ "$3" = slow ] && [ -z "$held" ]; then held="$line"; draw "$1" "$held"; continue; fi
+    echo "$held$line" >> "$2.typed"; draw "$1" ''
+done
+P
+mkband() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${3:-claude}' '$WORK/band.sh' '$2' '$WORK/$1' '${4:-}'"; }
+screen '' '' "$b_wrap" > "$WORK/s-band.txt"; screen '' '' "$b_auto" > "$WORK/s-auto.txt"; screen '' '쓰던 글' "$b_plain" > "$WORK/s-draft.txt"
+printf '%s\n❯ 1. Yes\n  2. No\n' "$(screen '' '' "$b_plain")" > "$WORK/s-yesno.txt"; cp "$BASH" "$WORK/fake/ssh"
 sed 's/1\. Stop and wait for limit to reset/1. Switch to usage credits/; s/2\. Switch to usage credits/2. Stop and wait for limit to reset/' \
     "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt" > "$WORK/credits-first.txt"
 { cat "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"; printf '\n그 뒤로 이어진 글\n❯ \n'; } > "$WORK/scrolled.txt"
@@ -17,14 +70,31 @@ mk old "$ROOT/tests/fixtures/limit-dialog-old.txt"
 mk draft "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt" "쓰던 글"
 mk credits "$WORK/credits-first.txt"
 mk scrolled "$WORK/scrolled.txt"
+mk private-dialog "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"
+mkband band "$WORK/s-band.txt"; mkband auto "$WORK/s-auto.txt"; mkband banddraft "$WORK/s-draft.txt"; mkband yesno "$WORK/s-yesno.txt"; mkband slow "$WORK/s-band.txt" claude slow; mkband popup "$WORK/s-band.txt" claude popup
+mkband my-private "$WORK/s-band.txt"; mkband remote "$WORK/s-band.txt" ssh
 sleep 1
 name_of() { local p; for p in $1; do "$WORK/bin/tmux" display-message -p -t "$p" '#{window_name}'; done | sort | tr '\n' ' '; }
 : > "$WORK/tmux-calls"
 found=$(unstick_find "$WORK/bin/tmux")
 is "칸을 한 번에 훑는다(tmux 호출 수)" 2 "$(grep -c x "$WORK/tmux-calls")"
-is "창이 뜬 칸만 고른다" "draft new old " "$(name_of "$found")"
+is "창이 뜬 칸만 고른다" "draft new old " "$(name_of "$(grep -v band: <<<"$found")")"
+is "띠가 보이는 칸을 따로 고른다(ssh·private 은 보지 않음)" "auto band banddraft popup slow yesno " "$(name_of "$(sed -n 's/^band://p' <<<"$found")")"
+identify_current_account() { echo 31; }
+echo "99 14 0" > "$USAGE_CACHE_DIR/account-31"; unstick_bands "$WORK/bin/tmux" "$(grep band: <<<"$found")" "$(date +%s)"
+is "지금 계정이 찼으면 띠 칸에 넣지 않는다" "" "$(cat "$WORK/band.typed" 2>/dev/null)"
+echo "20 14 0" > "$USAGE_CACHE_DIR/account-31"
 cmd_unstick > "$WORK/unstick.log"
 sleep 1
+for x in band auto slow; do is "띠 칸에 이어 가기를 넣는다($x)" "$UNSTICK_BAND_NUDGE" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
+for x in banddraft yesno popup my-private remote; do is "넣지 않는다($x)" "" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
+is "private 창에서는 고르기 창도 누르지 않는다" "" "$(cat "$WORK/private-dialog.key" 2>/dev/null)"
+unstick_bands "$WORK/bin/tmux" "$(grep band: <<<"$found")" "$(date +%s)"
+for x in band slow; do is "같은 계정에서는 한 번만 넣는다($x)" 1 "$(wc -l < "$WORK/$x.typed" | tr -d ' ')"; done
+echo "20 14 0" > "$USAGE_CACHE_DIR/account-33"; identify_current_account() { echo 33; }
+unstick_bands "$WORK/bin/tmux" "$(grep 'band:' <<<"$found")" "$(date +%s)"; sleep 1
+is "다른 계정으로 옮긴 뒤 또 멈췄으면 다시 넣는다" 2 "$(wc -l < "$WORK/band.typed" | tr -d ' ')"
+rm -f "$USAGE_CACHE_DIR/account-33"
 is "새 판(소문자) 창에서 1번을 누른다" 1 "$(cat "$WORK/new.key" 2>/dev/null)"
 is "옛 판(대문자) 창에서 1번을 누른다" 1 "$(cat "$WORK/old.key" 2>/dev/null)"
 is "빈 입력창에는 이어 가기를 넣는다" "$UNSTICK_NUDGE" "$(cat "$WORK/new.typed" 2>/dev/null)"
@@ -32,4 +102,4 @@ is "쓰던 글이 있으면 넣지 않는다" "" "$(cat "$WORK/draft.typed" 2>/d
 is "1번이 usage credits 면 손대지 않는다" "" "$(cat "$WORK/credits.key" 2>/dev/null)"
 is "지나간 창(스크롤)은 손대지 않는다" "" "$(cat "$WORK/scrolled.key" 2>/dev/null)"
 "$WORK/bin/tmux" kill-server 2>/dev/null
-rm -f "$WORK/bin/tmux"; hash -r
+rm -f "$WORK/bin/tmux" "$USAGE_CACHE_DIR/account-31"; hash -r

@@ -2902,7 +2902,14 @@ readonly UNSTICK_FLAG="$BACKUP_DIR/unstick-on"
 readonly UNSTICK_STATE="$BACKUP_DIR/unstick-state"
 readonly UNSTICK_REPEAT_SECONDS=300
 readonly UNSTICK_BLIND_SECONDS=180
-readonly UNSTICK_NUDGE='[ccswitch 자동] 한도 창이 떠서 쓸 수 있는 계정으로 옮기고 1번(Stop)으로 닫았습니다. 한도는 신경 쓰지 말고 멈춘 일을 이어 가 주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한 서브에이전트가 있으면 다시 걸어 주십시오.'
+# 넣는 글에는 숫자를 쓰지 않는다 — 넣는 순간 확인 창이 떠 있으면 숫자 글쇠가 「1. Yes」 를 고를 수 있다.
+readonly UNSTICK_NUDGE='[ccswitch 자동] 한도 창이 떠서 쓸 수 있는 계정으로 옮기고 Stop 으로 닫았습니다. 한도는 신경 쓰지 말고 멈춘 일을 이어 가 주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한 서브에이전트가 있으면 다시 걸어 주십시오.'
+
+# 2026-12-28: 고르기 창 대신 입력창 아래에 「⚠ Usage limit reached · … resets 9:10am」 띠만 뜨는 판이 있다. 계정을 옮긴
+# 뒤에도 세션 15개가 그 시각까지 멈춰 있었다. 띠만 뜬 칸에는 누를 것이 없으니 「이어 가기」 한 줄만 넣는다.
+readonly UNSTICK_BAND_NUDGE='[ccswitch 자동] 한도 띠가 떠서 쓸 수 있는 계정으로 옮겼습니다. 띠에 적힌 시각은 옛 계정 것이니 기다리지 말고 멈춘 일을 지금 이어 가 주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한 서브에이전트가 있으면 다시 걸어 주십시오.'
+readonly UNSTICK_BAND_REPEAT_SECONDS=7200   # 같은 칸·같은 계정에는 이 안에 다시 넣지 않는다
+readonly UNSTICK_BAND_FRESH_SECONDS=900     # 지금 계정 사용률을 이보다 오래 못 봤으면 넣지 않는다
 
 unstick_tmux() {
     local t
@@ -2924,25 +2931,66 @@ unstick_is_dialog() {
     /usr/bin/grep -q 'usage credits' <<<"$tail_lines"
 }
 
-# 한도 고르기 창이 떠 있는 칸들. 모든 칸의 화면을 tmux 한 번으로 받아 awk 하나로 추린다 — 매분 도는데
+# 봐도 되는 칸인가(순수함수: 도는 프로그램 이름, 세션·창 이름과 폴더). 이 맥에서 도는 claude 만 본다 — ssh 로 남의
+# 화면을 비추는 칸은 빼고, 이름이나 폴더에 private 이 들었으면 화면도 읽지 않는다.
+unstick_pane_ok() {
+    [[ "$1" =~ ^(claude|node|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
+    [[ "${2,,}" != *private* ]]
+}
+
+# 화면 글자만 보고 「한도 띠가 뜬 채 멈춘 칸」 인지 가린다(순수함수). 맨 아래 ❯ 가 입력창이고(고르기·확인 창이 아님),
+# 그 입력창 아래에 띠가 있고, 도는 표시(「… (3s」·「esc to interrupt」)가 없어야 한다.
+unstick_is_band() {
+    printf '%s\n' "$1" | /usr/bin/awk '
+        /[^[:space:]]/ { line[++n] = $0 }
+        END {
+            for (i = n; i > 0 && !box; i--) if (line[i] ~ /^❯/) box = i
+            if (!box || line[box] ~ /^❯[^0-9A-Za-z]*[0-9]+\./) exit 1
+            for (i = box + 1; i <= n; i++) {
+                if (line[i] ~ /^[[:space:]]*────/) rule = 1
+                else if (rule && line[i] ~ /^[^0-9A-Za-z]*(Usage limit reached ·|Continuing automatically at [0-9])/) band = 1
+            }
+            for (i = (box > 14 ? box - 14 : 1); i <= n; i++)
+                if (line[i] ~ /^[^[:space:]0-9A-Za-z]+ .*… \([0-9]+[hms]/ || line[i] ~ /esc to interrupt/) exit 1
+            exit !band
+        }'
+}
+
+# 지금 계정에 이어 갈 여유가 있나. 모르거나 오래 못 봤으면 없는 것으로 본다(넣어도 바로 또 멈춘다).
+unstick_has_room() {
+    local cur="$1" c5='' c7=''
+    [[ -n "$cur" && -f "$USAGE_CACHE_DIR/account-$cur" ]] || return 1
+    (( $(usage_cache_age "$cur") < UNSTICK_BAND_FRESH_SECONDS )) || return 1
+    read -r c5 c7 _ < "$USAGE_CACHE_DIR/account-$cur" || true
+    [[ "$c7" =~ ^[0-9]+$ ]] || return 1
+    [[ "$c5" =~ ^[0-9]+$ ]] || c5=0   # 5h 창이 아직 안 열린 계정
+    (( c5 < 95 && c7 < 99 ))
+}
+
+# 한도 고르기 창이 떠 있는 칸들과, 띠가 보이는 칸들(「band:%번호」 — unstick_is_band 가 다시 가린다). 모든 칸의 화면을 tmux 한 번으로 받아 awk 하나로 추린다 — 매분 도는데
 # 칸마다 tmux·grep 을 따로 띄우면 칸 40개에 프로세스가 수백 개라 바쁜 맥을 더 막는다(2026-12-22).
 # 여기서는 후보만 고르고, 누르기 직전에 unstick_is_dialog 가 다시 본다.
 # tmux 가 10초 안에 답하지 않으면 이번 분은 넘어간다.
 unstick_find() {
-    local tm="$1" p args=()
-    for p in $(perl -e 'alarm 10; exec @ARGV' "$tm" list-panes -a -F '#{pane_id}' 2>/dev/null); do
+    local tm="$1" p cmd names args=()
+    while IFS=$'\t' read -r p cmd names; do
+        unstick_pane_ok "$cmd" "$names" || continue
         # 번호를 글로 넣으면 display-message 가 「%12」 를 시각 서식으로 읽어 % 를 지운다.
         args+=(display-message -p -t "$p" '@@unstick-pane #{pane_id}' \; capture-pane -p -t "$p" \;)
-    done
+    done < <(perl -e 'alarm 10; exec @ARGV' "$tm" list-panes -a \
+        -F $'#{pane_id}\t#{pane_current_command}\t#{session_name} #{window_name} #{pane_current_path}' 2>/dev/null)
     (( ${#args[@]} > 0 )) || return 0
     perl -e 'alarm 10; exec @ARGV' "$tm" "${args[@]}" 2>/dev/null | /usr/bin/awk '
-        function flush(  i, stop, credits) {
+        function flush(  i, stop, credits, band) {
             if (pane != "" && n > 0 && tolower(line[n]) ~ /enter to confirm/) {
                 for (i = n; i > n - 8 && i > 0; i--) {
                     if (line[i] ~ /^[^0-9A-Za-z]*1\. Stop and wait for limit to reset/) stop = 1
                     if (line[i] ~ /usage credits/) credits = 1
                 }
                 if (stop && credits) print pane
+            } else if (pane != "") {
+                for (i = n; i > n - 8 && i > 0; i--) if (line[i] ~ /^[^0-9A-Za-z]*(Usage limit reached|Continuing automatically at)/) band = 1
+                if (band) print "band:" pane
             }
             n = 0
         }
@@ -2952,18 +3000,52 @@ unstick_find() {
 }
 
 # 입력창에 쓰던 글이 있나(흐린 추천 문구는 빼고 본다 — claude-restart 와 같은 방식).
-unstick_has_draft() {
-    local tm="$1" pane="$2" draft
-    draft=$("$tm" capture-pane -p -e -t "$pane" 2>/dev/null | { /usr/bin/grep '❯' || true; } | tail -1 \
-        | /usr/bin/perl -CS -Mutf8 -pe 's/\e\[2m.*?(?:\e\[(?:0|22)m|$)//g; s/\e\[[0-9;]*m//g; s/^.*?❯[\s\x{a0}]*//; s/[\s\x{a0}]+$//')
-    [[ -n "$draft" ]]
+unstick_draft() {
+    local tm="$1" pane="$2"
+    "$tm" capture-pane -p -e -t "$pane" 2>/dev/null | { /usr/bin/grep '❯' || true; } | tail -1 \
+        | /usr/bin/perl -CS -Mutf8 -pe 's/\e\[2m.*?(?:\e\[(?:0|22)m|$)//g; s/\e\[[0-9;]*m//g; s/^.*?❯[\s\x{a0}]*//; s/[\s\x{a0}]+$//'
+}
+unstick_has_draft() { [[ -n "$(unstick_draft "$1" "$2")" ]]; }
+
+# 띠만 뜬 칸에 「이어 가기」를 한 번 넣는다. 지금 계정이 찼으면 두고, 옮겨진 뒤 다음 분에 넣는다.
+unstick_bands() {
+    local tm="$1" bands="$2" now="$3" cur p screen title try sent=''
+    cur=$(POOL=default identify_current_account 2>/dev/null || true)
+    unstick_has_room "$cur" || return 0
+    touch "$UNSTICK_STATE"
+    for p in $bands; do
+        p=${p#band:}
+        /usr/bin/awk -v p="$p" -v a="band-$cur" -v t="$(( now - UNSTICK_BAND_REPEAT_SECONDS ))" \
+            '$1==p && $3==a && $2>t{f=1} END{exit !f}' "$UNSTICK_STATE" && continue
+        screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
+        unstick_is_band "$screen" || continue
+        unstick_has_draft "$tm" "$p" && continue   # 쓰던 글이 있으면 두고, 다음 분에 다시 본다
+        title=$("$tm" display -p -t "$p" '#{pane_title}' 2>/dev/null | sed 's/^[^[:alnum:]]* //')
+        echo "$p $now band-$cur" >> "$UNSTICK_STATE"
+        "$tm" send-keys -t "$p" -l "$UNSTICK_BAND_NUDGE"
+        sent+=" $p"
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) halted on the limit banner; nudged it to continue on Account-$cur."
+    done
+    # Enter 는 입력창에 우리 글이 보일 때만 누른다 — 그 사이 확인 창이 뜨면 누르지 않는다. 맥이 바쁘면 글이 늦게 보이거나
+    # Enter 를 놓쳐 글만 남으므로 몇 번 다시 본다.
+    for try in 1 2 3 4 5; do
+        [[ -n "$sent" ]] || break
+        sleep 1
+        for p in $sent; do
+            [[ "$(unstick_draft "$tm" "$p")" == '[ccswitch 자동]'* ]] || continue
+            "$tm" send-keys -t "$p" Enter
+        done
+    done
 }
 
 cmd_unstick() {
-    local tm p screen title now hits forced=0
+    local tm p screen title now hits bands forced=0
     tm=$(unstick_tmux) || return 0
     now=$(date +%s)
     hits=$(unstick_find "$tm" || true)
+    bands=$(/usr/bin/grep '^band:' <<<"$hits" || true)
+    hits=$(/usr/bin/grep -v '^band:' <<<"$hits" || true)
+    [[ -z "$bands" ]] || unstick_bands "$tm" "$bands" "$now"
     [[ -n "$hits" ]] || return 0
 
     # 같은 칸이 방금 풀었는데 또 막혔으면 지금 계정이 실제로 막힌 것 — 그 계정 사용률 이상을 빼고 다시 고른다.
@@ -2975,7 +3057,7 @@ cmd_unstick() {
     [[ -n "$cur" ]] && (( $(usage_cache_age "$cur") >= UNSTICK_BLIND_SECONDS )) && blind=1
     for p in $hits; do
         local last
-        last=$(/usr/bin/awk -v p="$p" '$1==p{print $2}' "$UNSTICK_STATE" | tail -1)
+        last=$(/usr/bin/awk -v p="$p" '$1==p && $3==""{print $2}' "$UNSTICK_STATE" | tail -1)
         [[ "$last" =~ ^[0-9]+$ ]] || last=0
         if (( blind == 1 || now - last < UNSTICK_REPEAT_SECONDS )) && (( forced == 0 )); then
             local cache c5 c7
@@ -3013,7 +3095,8 @@ cmd_unstick() {
         fi
     done
     # 상태 파일은 최근 것만 둔다.
-    /usr/bin/awk -v now="$now" -v keep="$UNSTICK_REPEAT_SECONDS" 'now-$2 < keep*4' "$UNSTICK_STATE" > "$UNSTICK_STATE.tmp" 2>/dev/null \
+    /usr/bin/awk -v now="$now" -v keep="$UNSTICK_REPEAT_SECONDS" -v band="$UNSTICK_BAND_REPEAT_SECONDS" \
+        'now-$2 < ($3 == "" ? keep*4 : band)' "$UNSTICK_STATE" > "$UNSTICK_STATE.tmp" 2>/dev/null \
         && mv "$UNSTICK_STATE.tmp" "$UNSTICK_STATE"
 }
 

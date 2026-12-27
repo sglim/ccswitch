@@ -111,7 +111,7 @@ Next target: Account-3 (cold-warmup — 5h window untouched)
 | `--sync-current` | 현재 계정 백업을 live 키체인/config 로 새로고침 |
 | `--agent-install` | macOS LaunchAgent 설치 (매분 `--tick`) |
 | `--tick` | LaunchAgent 용 1분 tick: ①현재 계정 100% 포화 시 즉시 전환 ②다른 계정의 7d 주간한도가 방금 리셋되면 그 계정으로 즉시 전환 ③매시 sweep 1분 전에 만료된 백업 토큰 자동 갱신(`--refresh`, 긴급 판정 뒤에 최대 `CCSWITCH_AUTO_REFRESH_BUDGET`초(기본 25), `CCSWITCH_AUTO_REFRESH=0` 이면 끔) ④매시 한 번 정기 switch-lowest (분은 호스트 이름 해시로 PC 마다 다름, `CCSWITCH_SWEEP_MINUTE=0..59` 로 고정). 그 외엔 no-op |
-| `--unstick` | tmux 칸에 뜬 Claude Code 한도 고르기 창을 1번(Stop)으로만 닫고, 입력창이 비었으면 「이어 가기」 한 줄을 넣는다(3번 usage credits 는 절대 고르지 않음). `~/.claude-switch-backup/unstick-on` 이 있는 맥에서는 `--tick` 이 매분 한다. 같은 칸이 5분 안에 또 막히면 지금 계정을 막힌 것으로 보고 다시 고른다 |
+| `--unstick` | tmux 칸에 뜬 Claude Code 한도 고르기 창을 1번(Stop)으로만 닫고, 입력창이 비었으면 「이어 가기」 한 줄을 넣는다(3번 usage credits 는 절대 고르지 않음). `~/.claude-switch-backup/unstick-on` 이 있는 맥에서는 `--tick` 이 매분 한다. 같은 칸이 5분 안에 또 막히면 지금 계정을 막힌 것으로 보고 다시 고른다. 창 없이 입력창 아래에 한도 띠(`Usage limit reached · … resets …`)만 뜬 채 멈춘 칸에는, 지금 계정에 여유가 있으면 「이어 가기」 한 줄만 넣는다. ssh 칸과 이름·폴더에 `private` 이 든 칸은 보지 않는다 |
 | `--agent-status` | `launchctl print` 으로 agent 상태 |
 | `--agent-kick` | agent 즉시 트리거 (`launchctl kickstart`) |
 | `--agent-remove` | LaunchAgent 제거 (`~/.claude-switch-backup` 보존) |
