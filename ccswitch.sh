@@ -3008,9 +3008,23 @@ unstick_draft() {
 }
 unstick_has_draft() { [[ -n "$(unstick_draft "$1" "$2")" ]]; }
 
+# 넣은 글을 보낸다. Enter 는 입력창에 우리 글이 보일 때만 누른다 — 그 사이 확인 창이 뜨면 누르지 않는다. 맥이 바쁘면
+# 글이 늦게 보이거나 Enter 를 놓쳐 글만 남으므로 몇 번 다시 본다.
+unstick_enter() {
+    local tm="$1" sent="$2" p try
+    [[ -n "$sent" ]] || return 0
+    for try in 1 2 3 4 5; do
+        sleep 1
+        for p in $sent; do
+            [[ "$(unstick_draft "$tm" "$p")" == '[ccswitch 자동]'* ]] || continue
+            "$tm" send-keys -t "$p" Enter
+        done
+    done
+}
+
 # 띠만 뜬 칸에 「이어 가기」를 한 번 넣는다. 지금 계정이 찼으면 두고, 옮겨진 뒤 다음 분에 넣는다.
 unstick_bands() {
-    local tm="$1" bands="$2" now="$3" cur p screen title try sent=''
+    local tm="$1" bands="$2" now="$3" cur p screen title sent=''
     cur=$(POOL=default identify_current_account 2>/dev/null || true)
     unstick_has_room "$cur" || return 0
     touch "$UNSTICK_STATE"
@@ -3027,20 +3041,11 @@ unstick_bands() {
         sent+=" $p"
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) halted on the limit banner; nudged it to continue on Account-$cur."
     done
-    # Enter 는 입력창에 우리 글이 보일 때만 누른다 — 그 사이 확인 창이 뜨면 누르지 않는다. 맥이 바쁘면 글이 늦게 보이거나
-    # Enter 를 놓쳐 글만 남으므로 몇 번 다시 본다.
-    for try in 1 2 3 4 5; do
-        [[ -n "$sent" ]] || break
-        sleep 1
-        for p in $sent; do
-            [[ "$(unstick_draft "$tm" "$p")" == '[ccswitch 자동]'* ]] || continue
-            "$tm" send-keys -t "$p" Enter
-        done
-    done
+    unstick_enter "$tm" "$sent"
 }
 
 cmd_unstick() {
-    local tm p screen title now hits bands forced=0
+    local tm p screen title now hits bands forced=0 sent=''
     tm=$(unstick_tmux) || return 0
     now=$(date +%s)
     hits=$(unstick_find "$tm" || true)
@@ -3091,10 +3096,11 @@ cmd_unstick() {
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop); input has a draft, so no nudge."
         else
             "$tm" send-keys -t "$p" -l "$UNSTICK_NUDGE"
-            "$tm" send-keys -t "$p" Enter
+            sent+=" $p"
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop) and nudged it to continue."
         fi
     done
+    unstick_enter "$tm" "$sent"
     # 상태 파일은 최근 것만 둔다.
     /usr/bin/awk -v now="$now" -v keep="$UNSTICK_REPEAT_SECONDS" -v band="$UNSTICK_BAND_REPEAT_SECONDS" \
         'now-$2 < ($3 == "" ? keep*4 : band)' "$UNSTICK_STATE" > "$UNSTICK_STATE.tmp" 2>/dev/null \

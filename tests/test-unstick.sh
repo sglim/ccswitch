@@ -43,11 +43,13 @@ chmod +x "$WORK/bin/tmux"; hash -r
 # 가짜 칸: 화면을 보여 주고 누른 글쇠를 적은 뒤, 빈(또는 쓰던 글이 있는) 입력창을 보여 준다.
 cat > "$WORK/pane.sh" <<'P'
 stty -echo -icanon min 1 2>/dev/null
-cat "$1"; IFS= read -r -n 1 k; echo "$k" > "$2.key"; printf '\033[2J\033[H❯ %s' "$3"; IFS= read -r line; echo "$line" > "$2.typed"; sleep 60
+cat "$1"; IFS= read -r -n 1 k; echo "$k" > "$2.key"; printf '\033[2J\033[H❯ %s' "$3"; stty echo icanon
+if [ "$4" = popup ]; then stty -icanon; IFS= read -r -n 5 k; stty -echo; printf '\033[2J\033[H❯ 1. Yes\n  2. No\n'; fi   # 글을 받는 사이 확인 창이 뜬다
+IFS= read -r line; echo "$line" > "$2.typed"; sleep 60
 P
 # 칸에서 도는 프로그램 이름이 claude 로 보이게 bash 를 그 이름으로 복사해 쓴다.
 mkdir -p "$WORK/fake"; cp "$BASH" "$WORK/fake/claude"
-mk() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${4:-claude}' '$WORK/pane.sh' '$2' '$WORK/$1' '${3:-}'"; }
+mk() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${4:-claude}' '$WORK/pane.sh' '$2' '$WORK/$1' '${3:-}' '${5:-}'"; }
 # 띠가 뜬 가짜 칸: 화면을 보여 주고, 들어온 줄을 적은 뒤 입력창을 비운다. slow 면 첫 Enter 를 놓쳐 글이 입력창에 남는다.
 cat > "$WORK/band.sh" <<'P'
 draw() { printf '\033[2J\033[H'; cat "$1"; printf '\033[%s;3H%s' "$(grep -n '^❯' "$1" | cut -d: -f1)" "$2"; }
@@ -68,6 +70,7 @@ sed 's/1\. Stop and wait for limit to reset/1. Switch to usage credits/; s/2\. S
 mk new "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"
 mk old "$ROOT/tests/fixtures/limit-dialog-old.txt"
 mk draft "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt" "쓰던 글"
+mk newpopup "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt" '' claude popup
 mk credits "$WORK/credits-first.txt"
 mk scrolled "$WORK/scrolled.txt"
 mk private-dialog "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"
@@ -79,13 +82,13 @@ name_of() { local p; for p in $1; do "$WORK/bin/tmux" display-message -p -t "$p"
 # launchd 가 부를 때처럼 언어 설정과 TMUX 없이 — 그때 tmux 는 -F 로 낸 탭과 한글을 _ 로 바꾼다.
 found=$(export LC_ALL=C; unset TMUX; unstick_find "$WORK/bin/tmux")
 is "칸을 한 번에 훑는다(tmux 호출 수)" 2 "$(grep -c x "$WORK/tmux-calls")"
-is "창이 뜬 칸만 고른다" "draft new old " "$(name_of "$(grep -v band: <<<"$found")")"
+is "창이 뜬 칸만 고른다" "draft new newpopup old " "$(name_of "$(grep -v band: <<<"$found")")"
 is "띠가 보이는 칸을 따로 고른다(ssh·private 은 보지 않음)" "auto band banddraft popup slow yesno " "$(name_of "$(sed -n 's/^band://p' <<<"$found")")"
 identify_current_account() { echo 31; }
 echo "99 14 0" > "$USAGE_CACHE_DIR/account-31"; unstick_bands "$WORK/bin/tmux" "$(grep band: <<<"$found")" "$(date +%s)"
 is "지금 계정이 찼으면 띠 칸에 넣지 않는다" "" "$(cat "$WORK/band.typed" 2>/dev/null)"
 echo "20 14 0" > "$USAGE_CACHE_DIR/account-31"
-cmd_unstick > "$WORK/unstick.log"
+( export LC_ALL=C; unset TMUX; cmd_unstick ) > "$WORK/unstick.log"
 sleep 1
 for x in band auto slow; do is "띠 칸에 이어 가기를 넣는다($x)" "$UNSTICK_BAND_NUDGE" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
 for x in banddraft yesno popup my-private remote; do is "넣지 않는다($x)" "" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
@@ -99,6 +102,7 @@ rm -f "$USAGE_CACHE_DIR/account-33"
 is "새 판(소문자) 창에서 1번을 누른다" 1 "$(cat "$WORK/new.key" 2>/dev/null)"
 is "옛 판(대문자) 창에서 1번을 누른다" 1 "$(cat "$WORK/old.key" 2>/dev/null)"
 is "빈 입력창에는 이어 가기를 넣는다" "$UNSTICK_NUDGE" "$(cat "$WORK/new.typed" 2>/dev/null)"
+is "글을 넣는 사이 확인 창이 뜨면 1번만 누르고 Enter 는 누르지 않는다" "1|" "$(cat "$WORK/newpopup.key" 2>/dev/null)|$(cat "$WORK/newpopup.typed" 2>/dev/null)"
 is "쓰던 글이 있으면 넣지 않는다" "" "$(cat "$WORK/draft.typed" 2>/dev/null)"
 is "1번이 usage credits 면 손대지 않는다" "" "$(cat "$WORK/credits.key" 2>/dev/null)"
 is "지나간 창(스크롤)은 손대지 않는다" "" "$(cat "$WORK/scrolled.key" 2>/dev/null)"
