@@ -47,8 +47,14 @@ cat "$1"; IFS= read -r -n 1 k; echo "$k" > "$2.key"; printf '\033[2J\033[H❯ %s
 if [ "$4" = popup ]; then stty -icanon; IFS= read -r -n 5 k; stty -echo; printf '\033[2J\033[H❯ 1. Yes\n  2. No\n'; fi   # 글을 받는 사이 확인 창이 뜬다
 IFS= read -r line; echo "$line" > "$2.typed"; sleep 60
 P
-# 칸에서 도는 프로그램 이름이 claude 로 보이게 bash 를 그 이름으로 복사해 쓴다.
-mkdir -p "$WORK/fake"; cp "$BASH" "$WORK/fake/claude"
+# 칸에서 도는 프로그램 이름이 claude 로 보이게 bash 를 그 이름으로 복사해 쓴다. 맥은 /bin/bash 의 복사본을 바로 죽이므로
+# (끝 코드 137) 3.2 로 시험할 때는 복사해도 도는 다른 bash 를 찾아 칸에만 쓴다.
+n=0
+while read -r b; do
+    n=$((n+1)); mkdir -p "$WORK/fake$n"; cp "$b" "$WORK/fake$n/claude"
+    ( "$WORK/fake$n/claude" -c : ) 2>/dev/null && { ln -s "$WORK/fake$n" "$WORK/fake"; break; }
+done < <(echo "$BASH"; type -ap bash)
+[[ -e "$WORK/fake" ]] || echo "  복사해 쓸 bash 가 없어 칸 시험은 실패로 나온다"
 mk() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${4:-claude}' '$WORK/pane.sh' '$2' '$WORK/$1' '${3:-}' '${5:-}'"; }
 # 띠가 뜬 가짜 칸: 화면을 보여 주고, 들어온 줄을 적은 뒤 입력창을 비운다. slow 면 첫 Enter 를 놓쳐 글이 입력창에 남는다.
 cat > "$WORK/band.sh" <<'P'
@@ -62,7 +68,7 @@ done
 P
 mkband() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${3:-claude}' '$WORK/band.sh' '$2' '$WORK/$1' '${4:-}'"; }
 screen '' '' "$b_wrap" > "$WORK/s-band.txt"; screen '' '' "$b_auto" > "$WORK/s-auto.txt"; screen '' '쓰던 글' "$b_plain" > "$WORK/s-draft.txt"
-printf '%s\n❯ 1. Yes\n  2. No\n' "$(screen '' '' "$b_plain")" > "$WORK/s-yesno.txt"; cp "$BASH" "$WORK/fake/ssh"
+printf '%s\n❯ 1. Yes\n  2. No\n' "$(screen '' '' "$b_plain")" > "$WORK/s-yesno.txt"; cp "$WORK/fake/claude" "$WORK/fake/ssh"
 sed 's/1\. Stop and wait for limit to reset/1. Switch to usage credits/; s/2\. Switch to usage credits/2. Stop and wait for limit to reset/' \
     "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt" > "$WORK/credits-first.txt"
 { cat "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"; printf '\n그 뒤로 이어진 글\n❯ \n'; } > "$WORK/scrolled.txt"
