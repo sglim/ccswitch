@@ -3,6 +3,7 @@
 KC="$WORK/keychain"; mkdir -p "$KC" "$BACKUP_DIR/configs" "$BACKUP_DIR/credentials"
 cat > "$WORK/bin/security" <<S
 #!/bin/bash
+. "$ROOT/tests/fixtures/security-stdin.sh"
 cmd=\$1; shift; s="" w="" a=""
 while [ \$# -gt 0 ]; do case "\$1" in -s) s=\$2; shift 2;; -a) a=\$2; shift 2;; -w) if [ "\$cmd" = add-generic-password ]; then w=\$2; shift 2; else shift; fi;; *) shift;; esac; done
 f="$KC/\$(printf '%s' "\$s" | shasum | cut -c1-20)"

@@ -967,7 +967,7 @@ write_credentials() {
             # 호출한 쪽은 set -e 로 여기서 멈추므로 .claude.json 만 바뀌는 반쪽 전환도 생기지 않는다.
             local dir
             dir=$(pool_dir)
-            if ! security add-generic-password -U -s "$(dir_keychain_service "$dir")" -a "$USER" -w "$credentials" 2>/dev/null; then
+            if ! keychain_put "$(dir_keychain_service "$dir")" "$credentials"; then
                 echo "$(date '+%F %T') 오류: 키체인에 쓰지 못해 전환을 멈춤($dir) — 파일에는 쓰지 않는다. 키체인이 잠긴 세션(ssh 등)에서 돌았는지 확인" >&2
                 return 1
             fi
@@ -1026,6 +1026,22 @@ dir_keychain_service() {
         echo "Claude Code-credentials"
     else
         echo "Claude Code-credentials-$(printf '%s' "${1%/}" | shasum -a 256 | cut -c1-8)"
+    fi
+}
+
+# 키체인의 항목 하나를 쓴다(있으면 덮는다). $1=service $2=값
+# 값을 인자로 주면 그 순간 같은 맥의 ps 에 보인다. 그래서 명령째 표준 입력으로 준다(security -i).
+# 값은 16진수로 적는다(-X) — 따옴표나 역슬래시를 풀어 쓸 일이 없다. security -i 는 한 줄을 4096자에서 끊어
+# 그보다 긴 값은 못 쓴다. 그때만 예전처럼 인자로 준다 — 전환이나 저장을 못 해 로그인을 잃는 것보다 낫다.
+keychain_put() {
+    local hex line
+    hex=$(printf '%s' "$2" | od -An -v -tx1 | tr -d ' \n')
+    line="add-generic-password -U -s \"$1\" -a \"$USER\" -X $hex"
+    if [[ -n "$hex" ]] && (( ${#line} < 4000 )); then
+        printf '%s\n' "$line" | security -i >/dev/null 2>&1
+    else   # 빈 값은 -X 로 못 쓴다(가릴 것도 없다)
+        [[ -z "$hex" ]] || echo "$(date '+%F %T') 주의: 값이 길어(${#2}자) 키체인에 인자로 씀" >&2
+        security add-generic-password -U -s "$1" -a "$USER" -w "$2" 2>/dev/null
     fi
 }
 
@@ -1179,7 +1195,7 @@ read_account_credentials() {
                 [[ -f "$cred_file" ]] && mirror=$(cat "$cred_file" 2>/dev/null || true)
                 if [[ "$mirror" != "$keychain_result" ]]; then
                     if creds_newer "$mirror" "$keychain_result"; then
-                        security add-generic-password -U -s "Claude Code-Account-${account_num}-${email}" -a "$USER" -w "$mirror" 2>/dev/null || true
+                        keychain_put "Claude Code-Account-${account_num}-${email}" "$mirror" || true
                         keychain_result="$mirror"
                     else
                         write_private_file "$cred_file" "$keychain_result" 2>/dev/null || true
@@ -1219,7 +1235,7 @@ write_account_credentials() {
         macos)
             # 둘 중 하나에만 남아도 잃지 않는다. 키체인이 잠긴 세션(ssh)은 파일에만 쓰고, 다음에 읽을 때 키체인으로 옮긴다.
             local cred_file="$BACKUP_DIR/credentials/.claude-credentials-${account_num}-${email}.json" kept=0
-            security add-generic-password -U -s "Claude Code-Account-${account_num}-${email}" -a "$USER" -w "$credentials" 2>/dev/null && kept=1
+            keychain_put "Claude Code-Account-${account_num}-${email}" "$credentials" && kept=1
             write_private_file "$cred_file" "$credentials" && kept=1
             if (( kept == 0 )); then
                 echo "$(date '+%F %T') 오류: Account-$account_num 의 토큰을 키체인에도 파일에도 쓰지 못했다" >&2
@@ -4380,7 +4396,7 @@ cmd_refresh() {
         cp "$cfgfile" "$D/.claude.json"
         chmod 600 "$D/.claude.json"
         # Claude Code 와 같은 규칙: 키체인이 되면 키체인, 잠겼으면 파일.
-        if ! security add-generic-password -U -s "$svc" -a "$USER" -w "$creds" 2>/dev/null; then
+        if ! keychain_put "$svc" "$creds"; then
             printf '%s' "$creds" > "$D/.credentials.json"
             chmod 600 "$D/.credentials.json"
         fi

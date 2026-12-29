@@ -4,6 +4,7 @@
 mkdir -p "$BACKUP_DIR/configs" "$BACKUP_DIR/credentials" "$HOME/.claude"
 cat > "$WORK/bin/security" <<S
 #!/bin/bash
+. "$ROOT/tests/fixtures/security-stdin.sh"
 K=\$(cat "$WORK/case")
 [ -f "\$K/locked" ] && exit 36
 cmd=\$1; shift; s="" w=""
