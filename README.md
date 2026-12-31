@@ -213,7 +213,7 @@ on 일 때는 `--tick` 의 7d 리셋 fast-path 도 같은 규칙을 따릅니다
 
 ### 초기화권 — 남은 계정을 먼저 채우고, 차면 초기화
 
-Claude Code 계정에는 가끔 **한도 초기화권**이 들어온다(예: 「One full limit reset (November 2026)」 — 한 번 쓰면 7d 사용량을 0 으로 지운다. 자연 리셋 시각은 그대로, 정해진 날까지만 쓸 수 있다). Claude Code 는 한도 벽에 닿았을 때 「초기화할까요」 하고 묻는데, ccswitch 는 99% 에서 미리 다른 계정으로 옮기므로 그 물음이 뜨지 않는다. 그래서 ccswitch 가 직접 쓴다.
+Claude Code 계정에는 가끔 **한도 초기화권**이 들어온다(예: 「One full limit reset (November 2026)」 — 한 번 쓰면 7d 사용량을 0 으로 지운다. 자연 리셋 시각은 그대로, 정해진 날까지만 쓸 수 있다). Claude Code 는 한도 벽에 닿았을 때 「초기화할까요」 하고 묻는데, ccswitch 는 5h 90%, 7d 99% 에서 미리 다른 계정으로 옮기므로 그 물음이 뜨지 않는다. 그래서 ccswitch 가 직접 쓴다.
 
 - 사용량 조회 때 같이 받는다(`/api/oauth/usage?cedar_ember=1`). 표의 `Reset` 칸이 남은 권이 끝나는 때다(`-` = 없음).
 - 권이 남은 계정을 먼저 쓴다(tier **reset-grant**, hysteresis 우회).

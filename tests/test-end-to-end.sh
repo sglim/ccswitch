@@ -22,7 +22,7 @@ case "$url" in
   *usage*) read -r nat pct left ends < "$E/usage/$n"
      read -r lag 2>/dev/null < "$E/lag-left" && [ "$lag" -gt 0 ] && { pct=$(cat "$E/old"); echo $((lag-1)) > "$E/lag-left"; }
      if [ "$nat" = 429 ]; then code=429; body='{"error":{"type":"rate_limit_error"}}'
-     else body="{\"five_hour\":null,\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[{\"group\":\"weekly\",\"kind\":\"weekly_scoped\",\"percent\":$(cat "$E/fable-$n" 2>/dev/null || echo 0),\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
+     else body="{\"five_hour\":$(cat "$E/five-$n" 2>/dev/null || echo null),\"seven_day\":{\"utilization\":$pct,\"resets_at\":\"$(iso $nat)\"},\"extra_usage\":{\"is_enabled\":false},\"limits\":[{\"group\":\"weekly\",\"kind\":\"weekly_scoped\",\"percent\":$(cat "$E/fable-$n" 2>/dev/null || echo 0),\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}],\"cedar_ember\":{\"eligible\":true,\"grants\":[{\"id\":\"g$n\",\"resets_left\":$left,\"usable_now\":$([ "$left" -gt 0 ] && echo true || echo false),\"ends_at\":\"$(iso $ends)\",\"clears\":[\"seven_day\"]}]}}"; fi;;
 esac
 [ -n "$hdr" ] && : > "$hdr"; if [ -n "$out" ]; then printf '%s' "$body" > "$out"; else printf '%s' "$body"; fi
 [ -n "$fmt" ] && printf '%s' "$code"; exit 0
@@ -90,6 +90,19 @@ fast 96 540 97 0; is "천천히 오르면 97% 에서는 머문다" 1 "$(cur)"
 fast 40 60 60 1; is "빨라도 아직 멀면 머문다" "1 60" "$(cur) $(cut -d' ' -f2 "$E/usage/1")"
 fast 90 60 95 0; is "아무리 빨라도 95% 아래로는 낮추지 않는다(95 에서 옮김)" 2 "$(cur)"
 fast 88 60 94 0; is "94% 는 머문다" 1 "$(cur)"
+
+# 5h 제한이 있는 계정(1번)은 90% 에서 떠나고, 넘긴 동안은 정기 판단도 다시 고르지 않는다
+five() { # 1번의 5h%, 지금 계정, 2·3번의 7d%
+    setup $2; rm -f "$BACKUP_DIR/five-hour/none-1-a1@x"
+    echo "{\"utilization\":$1,\"resets_at\":\"$(date -u -r $(( $(date +%s) + 5000 )) '+%Y-%m-%dT%H:%M:%S.123456+00:00')\"}" > "$E/five-1"
+    u 1 $((22*H)) 74 0 $((72*H)); u 2 $((90*H)) $3 0 $((72*H)); u 3 $((120*H)) $3 0 $((72*H)); }
+sweep() { ( CCSWITCH_SWEEP_MINUTE=$(( 10#$(date +%M) )) cmd_tick_pool ) > "$E/log" 2>&1; }
+five 89 1 6; tick; is "5h 89% 는 머문다" 1 "$(cur)"
+five 90 1 6; tick; is "5h 90% 면 옮긴다" "2 1" "$(cur) $(grep -c 'saturated (5h=90% 7d=74%)' "$E/log")"
+five 91 1 100; tick; is "나머지가 모두 찼으면 91% 여도 머문다" 1 "$(cur)"
+five 40 2 6; sweep; is "주간이 곧 풀리면 5h 가 남은 계정부터 쓴다" 1 "$(cur)"
+five 90 2 6; sweep; is "5h 가 90% 면 주간이 곧 풀려도 고르지 않는다" 2 "$(cur)"
+rm -f "$E/five-1"
 
 # 두 맥이 같은 때 상한에 닿는다: 다른 맥이 한발 먼저 권을 썼다(raced = 그 뒤의 7d%)
 echo 1 > "$E/raced"; HC1=20 setup 1; u 1 $((100*H)) 80 1 $((72*H)); u 2 $((90*H)) 5 0 $((72*H)); u 3 $((120*H)) 5 0 $((72*H)); tick
