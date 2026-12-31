@@ -52,6 +52,13 @@ is "풀릴 때가 지났다" 열림 "$(full 100 1000 1000)"
 is "5h 제한이 없는 계정(풀리는 때 0)" 열림 "$(full 0 0 1000)"
 is "값을 모르면 막혔다고 하지 않는다" 열림 "$(full - "" 1000)"
 
+# 「5h 제한 없음」 은 건드린 뒤 창이 아직 열려 있어야 할 때만 적는다
+nofive() { ( mkdir -p "$FIVE_HOUR_STATE_DIR"; rm -f "$FIVE_HOUR_STATE_DIR/none-7-z@x"; echo $(( $(date +%s) - $1 )) > "$FIVE_HOUR_STATE_DIR/touched-7-z@x"
+    update_no_five_hour 7 z@x "$2"; has_no_five_hour 7 z@x && echo 없음 || echo 모름 ); }
+is "건드린 지 두 시간인데 창이 없으면 제한 없음" 없음 "$(nofive 7200 0)"
+is "5시간이 되기 몇 분 앞이면 창이 막 닫힌 것일 수 있다" 모름 "$(nofive 17940 0)"
+is "창이 보이면 제한이 있다" 모름 "$(nofive 7200 1010000)"
+
 # 7d 가 방금 새로 채워진 계정으로는, 5h 창이 열려 있을 때만 옮긴다
 ( pool_eligible() { :; }; account_has_backup() { :; }; cmd_switch_to() { echo "옮김 $1"; }
   now=$(date +%s); echo '{"accounts":{"8":{"email":"a8@x"}},"sequence":[8]}' > "$SEQUENCE_FILE"

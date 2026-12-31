@@ -191,8 +191,9 @@ mark_five_hour_touched() {
 }
 
 # 실측 응답으로 「제한 없음」 기록을 고친다. $3 = 5h 리셋 epoch(0 = five_hour null).
-# 건드린 지 1분~5시간 안이면 판단한다: 1분은 사용량 반영 지연, 5시간 뒤면 열렸던 창이
-# 이미 닫혔을 수 있다.
+# 건드린 지 1분~4시간 반 안이면 판단한다: 1분은 사용량 반영 지연. 창이 닫히는 시각은 5시간보다 몇 분
+# 앞으로 맞춰져(06:38 에 열린 창이 11:30 에 닫힘) 5시간 가까이까지 보면 닫힌 창을 「제한 없음」으로 잘못 적는다.
+readonly FIVE_HOUR_JUDGE_SECONDS=16200
 update_no_five_hour() {
     local none="$FIVE_HOUR_STATE_DIR/none-$1-$2" touched="$FIVE_HOUR_STATE_DIR/touched-$1-$2" at age
     if (( $3 > 0 )); then
@@ -201,7 +202,7 @@ update_no_five_hour() {
     fi
     [[ -f "$touched" ]] && read -r at < "$touched" && [[ "$at" =~ ^[0-9]+$ ]] || return 0
     age=$(( $(date +%s) - at ))
-    if (( age >= 60 && age < 18000 )); then
+    if (( age >= 60 && age < FIVE_HOUR_JUDGE_SECONDS )); then
         : > "$none"
     fi
     return 0
@@ -214,11 +215,11 @@ has_no_five_hour() { [[ -f "$FIVE_HOUR_STATE_DIR/none-$1-$2" ]]; }
 # 위 touched 판정은 --refresh 로 건드린 계정에만 생기는데, 지금 쓰는 계정은 건드리지
 # 않아서 끝내 판별되지 않았다(2026-11-02: 현재 계정 2번이 5h 창 없이 7d 3→18→30→42%
 # 로 쓰이는 동안 cold 로 남아, 23시간 뒤 리셋되는 7d 6% 계정을 이겼다).
-# $3·$4 = 직전·지금 7d, $5 = 직전 조회 뒤 지난 초. 1분~5시간 안일 때만 본다
-# (1분 = 사용량 반영 지연, 5시간 = 그사이 창이 열렸다 닫혔을 수 있음).
+# $3·$4 = 직전·지금 7d, $5 = 직전 조회 뒤 지난 초. 1분~4시간 반 안일 때만 본다
+# (1분 = 사용량 반영 지연, 그 뒤 = 그사이 창이 열렸다 닫혔을 수 있음).
 note_used_without_five_hour() {
     [[ "$3" =~ ^[0-9]+$ && "$4" =~ ^[0-9]+$ && "$5" =~ ^[0-9]+$ ]] || return 0
-    (( $4 > $3 && $5 >= 60 && $5 < 18000 )) || return 0
+    (( $4 > $3 && $5 >= 60 && $5 < FIVE_HOUR_JUDGE_SECONDS )) || return 0
     /bin/mkdir -p "$FIVE_HOUR_STATE_DIR" 2>/dev/null || return 0
     : > "$FIVE_HOUR_STATE_DIR/none-$1-$2" 2>/dev/null || true
 }
