@@ -21,6 +21,43 @@ no "확인 창(Yes/No)" unstick_is_band "$(printf '%s\n Bash command\n Do you wa
 no "확인 창 위에 옛 입력창" unstick_is_band "$(printf '%s\n❯ 1. Yes\n  2. No, and tell Claude what to do differently (esc)\n' "$(screen '' '' "$b_plain")")"
 no "한도 고르기 창(이것은 1번으로 닫는 쪽)" unstick_is_band "$(cat "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt")"
 no "빈 화면" unstick_is_band ""
+# 계정을 옮기면 기다리던 칸의 띠가 「멈췄다」 는 글로 바뀐다. 좁은 칸에서는 두 줄로 접힌다.
+s_one='∷ Automatic continue stopped · your login changed or ended · send a prompt to continue'
+s_two=$'∷ Automatic continue stopped · your login changed or ended ·\n  send a prompt to continue'
+h_two=$'  ⎿  You\xe2\x80\x99ve hit your weekly limit · resets 11am (Asia/Seoul)\n     /usage-credits to finish what you\xe2\x80\x99re working on.'
+note='                                               4% until auto-compact'
+yes "멈춤 글: 한 줄" unstick_is_band "$(screen "$s_one" '' '')"
+yes "멈춤 글: 좁은 칸의 두 줄" unstick_is_band "$(screen "$t_auto"$'\n'"$s_two" '' '')"
+yes "멈춤 글: 아래에 오른쪽 알림" unstick_is_band "$(screen "$s_two"$'\n'"$note" '' '')"
+yes "한도 글만 있고 띠가 없음" unstick_is_band "$(screen "$h_two" '' '')"
+yes "한도 글: 곧은 따옴표" unstick_is_band "$(screen "${h_two//$'\xe2\x80\x99'/\'}" '' '')"
+yes "한도 글 뒤에 예약·뒤에서 돌던 일의 한 줄" unstick_is_band "$(screen "$h_two"$'\n∷ Running scheduled task (Jan 2 10:47am)\n⏺ Background command "x" completed (exit code 0)' '' '')"
+no "멈춤 글 뒤에 이어 간 답" unstick_is_band "$(screen "$s_two"$'\n⏺ 이어서 합니다.\n✻ Baked for 8s · done' '' '')"
+no "한도 글 뒤에 이어 간 답" unstick_is_band "$(screen "$h_two"$'\n› 계속\n⏺ 이어서 합니다.' '' '')"
+no "한도 글 뒤에 새 글이 들어와 도는 중" unstick_is_band "$(screen "$h_two"$'\n✽ Herding… (9s · ↓ 400 tokens)' '' '')"
+no "사람이 멈춘 것(계정을 옮겨서가 아님)" unstick_is_band "$(screen '∷ Automatic continue stopped · send a prompt to continue' '' '')"
+no "답에 한도 글을 옮겨 적음" unstick_is_band "$(screen "⏺ You've hit your weekly limit · resets 11am 이라고 나왔습니다" '' '')"
+no "멈춤 글이 있어도 확인 창" unstick_is_band "$(printf '%s\n❯ 1. Yes\n  2. No\n' "$s_one")"
+
+# 입력창 읽기. 낮은 칸은 마지막 세 줄만 보이고 ❯ 가 사라진다(2.1.358, 72x10 에서 본 모양).
+small() { printf '⏺ 앞에 한 일 ❯ 옛 글\n─── ↑ %s more ──────────── 이름 ─\n%s\n' "$1" "$2"; }
+tail3=$'  적힌 시각은 옛 계정 것이니 기다리지 말고 멈춘 일을 지금 이어 가\n  주십시오. 예약은 CronList 로 확인하고, 끊긴 감시나 실패한\n  서브에이전트가 있으면 다시 걸어 주십시오.'
+is "입력창: 비었음" empty "$(unstick_box "$(screen '' '' '')")"
+is "입력창: 흐린 추천 문구만" empty "$(unstick_box "$(screen '' $'\e[2mTry "fix it"\e[22m' '')")"
+is "입력창: 띠 글이 들어 있음" ours "$(unstick_box "$(screen '' "$UNSTICK_BAND_NUDGE" '')")"
+is "입력창: 창 글이 들어 있음" ours "$(unstick_box "$(screen '' "$UNSTICK_NUDGE" '')")"
+is "입력창: 줄이 접혀 앞부분만 첫 줄에 보임" ours "$(unstick_box "$(screen '' "${UNSTICK_BAND_NUDGE:0:40}" '')")"
+is "입력창: 낮은 칸에 우리 글의 끝만 보임" ours "$(unstick_box "$(small 1 "$tail3")")"
+is "입력창: 낮은 칸, 아래 선도 보임" ours "$(unstick_box "$(small 1 "$tail3"$'\n────────\n  [Opus] │ 폴더')")"
+is "입력창: 낮은 칸에 다른 글" draft "$(unstick_box "$(small 2 $'  이것은 사람이 길게\n  쓰던 글입니다. 지우지 마십시오.')")"
+is "입력창: 낮은 칸, 우리 글 뒤에 사람이 더 씀" draft "$(unstick_box "$(small 2 "$tail3 그런데 이것도")")"
+is "입력창: 낮은 칸, 끝의 짧은 글만 같음" draft "$(unstick_box "$(small 1 '  다시 걸어 주십시오.')")"
+is "입력창: 쓰던 글" draft "$(unstick_box "$(screen '' '쓰던 글' '')")"
+is "입력창: 표만 같은 다른 글" draft "$(unstick_box "$(screen '' '[ccswitch 자동] 이건 뭐지' '')")"
+is "입력창: 확인 창" none "$(unstick_box "$(printf '%s\n❯ 1. Yes\n  2. No\n' "$(screen '' '' '')")")"
+is "입력창: 안 보임" none "$(unstick_box '⏺ 글만 있음')"
+is "입력창: 언어 설정이 없을 때도 같음" ours "$(export LC_ALL=C; unstick_box "$(small 1 "$tail3")")"
+
 yes "claude 칸" unstick_pane_ok claude "main work /home/u/repo"
 yes "판 번호로 보이는 claude 칸" unstick_pane_ok 2.1.358 "main work /home/u/repo"
 no "ssh 칸" unstick_pane_ok ssh "main work /home/u/repo"
@@ -66,6 +103,14 @@ while IFS= read -r line; do
     echo "$held$line" >> "$2.typed"; draw "$1" ''
 done
 P
+# 낮은 칸 흉내: 글을 다 받으면 ❯ 가 사라진 접힌 입력창($3)을 그린다. stuck 이면 Enter 를 몇 번 눌러도 비지 않는다.
+cat > "$WORK/small.sh" <<'P'
+export LC_ALL=C; stty -echo -icanon min 1; printf '\033[2J\033[H'; cat "$1"
+IFS= read -r -n "$4" text; printf '\033[2J\033[H'; cat "$3"
+while IFS= read -r line; do echo "$text$line" >> "$2.typed"; [ "$5" = stuck ] || { printf '\033[2J\033[H'; cat "$1"; }; done
+P
+mksmall() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/claude' '$WORK/small.sh' '$WORK/s-stopped.txt' '$WORK/$1' '$WORK/s-small.txt' $(printf %s "$UNSTICK_BAND_NUDGE" | wc -c | tr -d ' ') '${2:-}'"; }
+screen "$s_two" '' '' > "$WORK/s-stopped.txt"; small 1 "$tail3" > "$WORK/s-small.txt"
 mkband() { "$WORK/bin/tmux" new-window -d -t t: -n "$1" "exec '$WORK/fake/${3:-claude}' '$WORK/band.sh' '$2' '$WORK/$1' '${4:-}'"; }
 screen '' '' "$b_wrap" > "$WORK/s-band.txt"; screen '' '' "$b_auto" > "$WORK/s-auto.txt"; screen '' '쓰던 글' "$b_plain" > "$WORK/s-draft.txt"
 printf '%s\n❯ 1. Yes\n  2. No\n' "$(screen '' '' "$b_plain")" > "$WORK/s-yesno.txt"; cp "$WORK/fake/claude" "$WORK/fake/ssh"
@@ -81,6 +126,7 @@ mk credits "$WORK/credits-first.txt"
 mk scrolled "$WORK/scrolled.txt"
 mk private-dialog "$ROOT/tests/fixtures/limit-dialog-2.1.355.txt"
 mkband band "$WORK/s-band.txt"; mkband auto "$WORK/s-auto.txt"; mkband banddraft "$WORK/s-draft.txt"; mkband yesno "$WORK/s-yesno.txt"; mkband slow "$WORK/s-band.txt" claude slow; mkband popup "$WORK/s-band.txt" claude popup
+mksmall small; mksmall stuck stuck
 mkband my-private "$WORK/s-band.txt"; mkband remote "$WORK/s-band.txt" ssh
 sleep 1
 name_of() { local p; for p in $1; do "$WORK/bin/tmux" display-message -p -t "$p" '#{window_name}'; done | sort | tr '\n' ' '; }
@@ -89,15 +135,18 @@ name_of() { local p; for p in $1; do "$WORK/bin/tmux" display-message -p -t "$p"
 found=$(export LC_ALL=C; unset TMUX; unstick_find "$WORK/bin/tmux")
 is "칸을 한 번에 훑는다(tmux 호출 수)" 2 "$(grep -c x "$WORK/tmux-calls")"
 is "창이 뜬 칸만 고른다" "draft new newpopup old " "$(name_of "$(grep -v band: <<<"$found")")"
-is "띠가 보이는 칸을 따로 고른다(ssh·private 은 보지 않음)" "auto band banddraft popup slow yesno " "$(name_of "$(sed -n 's/^band://p' <<<"$found")")"
+is "띠가 보이는 칸을 따로 고른다(ssh·private 은 보지 않음)" "auto band banddraft popup slow small stuck yesno " "$(name_of "$(sed -n 's/^band://p' <<<"$found")")"
 identify_current_account() { echo 31; }
 echo "99 14 0" > "$USAGE_CACHE_DIR/account-31"; unstick_bands "$WORK/bin/tmux" "$(grep band: <<<"$found")" "$(date +%s)"
 is "지금 계정이 찼으면 띠 칸에 넣지 않는다" "" "$(cat "$WORK/band.typed" 2>/dev/null)"
 echo "20 14 0" > "$USAGE_CACHE_DIR/account-31"
 ( export LC_ALL=C; unset TMUX; cmd_unstick ) > "$WORK/unstick.log"
 sleep 1
-for x in band auto slow; do is "띠 칸에 이어 가기를 넣는다($x)" "$UNSTICK_BAND_NUDGE" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
+for x in band auto slow small; do is "띠 칸에 이어 가기를 넣는다($x)" "$UNSTICK_BAND_NUDGE" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
 for x in banddraft yesno popup my-private remote; do is "넣지 않는다($x)" "" "$(cat "$WORK/$x.typed" 2>/dev/null)"; done
+said() { grep "($1)\|Unstick: $(grep band: <<<"$found" | sed 's/^band://' | while read -r p; do [[ "$("$WORK/bin/tmux" display-message -p -t "$p" '#{window_name}')" == "$1" ]] && echo "$p "; done)" "$WORK/unstick.log"; }
+for x in band slow small; do is "보낸 칸은 깨웠다고 적는다($x)" 1 "$(said "$x" | grep -c 'nudged it to continue')"; done
+for x in stuck popup; do is "보내지 못한 칸은 못 깨웠다고 적는다($x)" "1 0" "$(said "$x" | grep -c 'NOT sent') $(said "$x" | grep -c 'nudged it')"; done
 is "private 창에서는 고르기 창도 누르지 않는다" "" "$(cat "$WORK/private-dialog.key" 2>/dev/null)"
 unstick_bands "$WORK/bin/tmux" "$(grep band: <<<"$found")" "$(date +%s)"
 for x in band slow; do is "같은 계정에서는 한 번만 넣는다($x)" 1 "$(wc -l < "$WORK/$x.typed" | tr -d ' ')"; done

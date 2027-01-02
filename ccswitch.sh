@@ -2957,8 +2957,13 @@ unstick_pane_ok() {
     [[ "$2" != *[Pp][Rr][Ii][Vv][Aa][Tt][Ee]* ]]
 }
 
-# 화면 글자만 보고 「한도 띠가 뜬 채 멈춘 칸」 인지 가린다(순수함수). 맨 아래 ❯ 가 입력창이고(고르기·확인 창이 아님),
-# 그 입력창 아래에 띠가 있고, 도는 표시(「… (3s」·「esc to interrupt」)가 없어야 한다.
+# 화면 글자만 보고 「한도로 멈춘 칸」 인지 가린다(순수함수). 맨 아래 ❯ 가 입력창이고(고르기·확인 창이 아님), 도는
+# 표시(「… (3s」·「esc to interrupt」)가 없고, 아래 셋 가운데 하나여야 한다.
+#  - 입력창 아래에 띠가 있다
+#  - 마지막 글이 「Automatic continue stopped · your login changed …」 다. 계정을 옮기면 기다리던 칸의 띠가 이 글로
+#    바뀐다 — 띠만 찾던 때는 먼저 바뀐 칸을 놓쳤다(2027-01-02)
+#  - 마지막 글이 「You've hit your … limit …/usage-credits to finish what you're working on.」 이다(띠가 안 뜨는 칸)
+# 마지막 글인지는 입력창 바로 위에서 오른쪽 끝에 붙는 알림과 「Background command …」 같은 한 줄을 건너뛰고 본다.
 unstick_is_band() {
     printf '%s\n' "$1" | /usr/bin/awk '
         /[^[:space:]]/ { line[++n] = $0 }
@@ -2968,6 +2973,16 @@ unstick_is_band() {
             for (i = box + 1; i <= n; i++) {
                 if (line[i] ~ /^[[:space:]]*────/) rule = 1
                 else if (rule && line[i] ~ /^[^0-9A-Za-z]*(Usage limit reached ·|Continuing automatically at [0-9])/) band = 1
+            }
+            if (!band && line[box - 1] ~ /^[[:space:]]*───/) {
+                for (i = box - 2; i > 0; i--)
+                    if (line[i] !~ /^                    / && line[i] !~ /^[^[:space:]0-9A-Za-z]+ (Background command|Running scheduled task) /) break
+                for (k = (i > 3 ? i - 3 : 1); k <= i; k++) {
+                    if (line[k] ~ /^[^[:space:]0-9A-Za-z]+ Automatic continue stopped/ || line[k] ~ /^ *⎿ +You[^ ]*ve hit your /) last = ""
+                    t = line[k]; gsub(/[[:space:]]+/, " ", t); last = last " " t
+                }
+                if (last ~ /^ [^ ]+ Automatic continue stopped · your login changed.* send a prompt to continue ?$/) band = 1
+                if (last ~ /^ +⎿ You[^ ]*ve hit your [^.]*limit .*\/usage-credits to finish what you[^ ]* working on\. ?$/) band = 1
             }
             for (i = (box > 14 ? box - 14 : 1); i <= n; i++)
                 if (line[i] ~ /^[^[:space:]0-9A-Za-z]+ .*… \([0-9]+[hms]/ || line[i] ~ /esc to interrupt/) exit 1
@@ -3009,7 +3024,7 @@ unstick_find() {
                 }
                 if (stop && credits) print pane
             } else if (pane != "") {
-                for (i = n; i > n - 8 && i > 0; i--) if (line[i] ~ /^[^0-9A-Za-z]*(Usage limit reached|Continuing automatically at)/) band = 1
+                for (i = n; i > n - 14 && i > 0; i--) if (line[i] ~ /^[^0-9A-Za-z]*(Usage limit reached|Continuing automatically at|Automatic continue stopped|You[^ ]*ve hit your )/) band = 1
                 if (band) print "band:" pane
             }
             n = 0
@@ -3019,31 +3034,62 @@ unstick_find() {
         END { flush() }'
 }
 
-# 입력창에 쓰던 글이 있나(흐린 추천 문구는 빼고 본다 — claude-restart 와 같은 방식).
-unstick_draft() {
-    local tm="$1" pane="$2"
-    "$tm" capture-pane -p -e -t "$pane" 2>/dev/null | { /usr/bin/grep '❯' || true; } | tail -1 \
-        | /usr/bin/perl -CS -Mutf8 -pe 's/\e\[2m.*?(?:\e\[(?:0|22)m|$)//g; s/\e\[[0-9;]*m//g; s/^.*?❯[\s\x{a0}]*//; s/[\s\x{a0}]+$//'
+# 화면(색 표시까지 든 것)과 우리 글들 → 입력창에 든 것(순수함수): empty | ours | draft | none(입력창이 안 보이거나 고르는 창).
+# 흐린 추천 문구는 빼고 본다. 낮은 칸에서는 긴 글이 접혀 위 줄에 「↑ 1 more」 가 붙고 ❯ 가 든 첫 줄이 사라진다 — ❯ 만
+# 찾던 때는 넣은 글을 못 알아봐 Enter 를 누르지 않았다(2027-01-02, 높이 10~11줄). 그때는 보이는 글이 우리 글의 끝과 같은지 본다.
+unstick_box() {
+    printf '%s\n' "$1" | /usr/bin/perl -CSA -Mutf8 -e '
+        my @ours = map { (my $t = $_) =~ s/\s+//g; $t } @ARGV; @ARGV = ();
+        my @l = map { chomp; s/\e\[2m.*?(?:\e\[(?:0|22)m|$)//g; s/\e\[[0-9;:]*m//g; s/\x{a0}/ /g; $_ } <STDIN>;
+        my $i = $#l;
+        $i-- while $i >= 0 && $l[$i] !~ /❯/ && $l[$i] !~ /^\s*───.*↑ \d+ more/;
+        if ($i < 0) { print "none"; exit }
+        if ($l[$i] !~ /❯/) {
+            my $t = "";
+            for (@l[$i + 1 .. $#l]) { last if /^\s*───/; $t .= $_ }
+            $t =~ s/\s+//g;
+            print((grep { length($t) >= 20 && length($t) <= length($_) && substr($_, -length($t)) eq $t } @ours) ? "ours" : "draft");
+            exit;
+        }
+        (my $t = $l[$i]) =~ s/^.*?❯\s*//; $t =~ s/\s+$//;
+        if ($t =~ /^\d+\. /) { print "none"; exit }
+        $t =~ s/\s+//g;
+        print $t eq "" ? "empty" : (grep { length($t) >= 12 && index($_, $t) == 0 } @ours) ? "ours" : "draft";
+    ' "$UNSTICK_NUDGE" "$UNSTICK_BAND_NUDGE"
 }
-unstick_has_draft() { [[ -n "$(unstick_draft "$1" "$2")" ]]; }
+unstick_box_of() { unstick_box "$("$1" capture-pane -p -e -t "$2" 2>/dev/null)"; }
 
 # 넣은 글을 보낸다. Enter 는 입력창에 우리 글이 보일 때만 누른다 — 그 사이 확인 창이 뜨면 누르지 않는다. 맥이 바쁘면
-# 글이 늦게 보이거나 Enter 를 놓쳐 글만 남으므로 몇 번 다시 본다.
+# 글이 늦게 보이거나 Enter 를 놓쳐 글만 남으므로 몇 번 다시 본다. 끝까지 비지 않은 칸은 UNSTICK_LEFT 에 남긴다 —
+# 깨우지 못한 것을 깨웠다고 적지 않는다.
 unstick_enter() {
     local tm="$1" sent="$2" p try
+    UNSTICK_LEFT=' '
     [[ -n "$sent" ]] || return 0
     for try in 1 2 3 4 5; do
         sleep 1
         for p in $sent; do
-            [[ "$(unstick_draft "$tm" "$p")" == '[ccswitch 자동]'* ]] || continue
+            [[ "$(unstick_box_of "$tm" "$p")" == ours ]] || continue
             "$tm" send-keys -t "$p" Enter
         done
     done
+    sleep 1
+    for p in $sent; do
+        [[ "$(unstick_box_of "$tm" "$p")" == empty ]] || UNSTICK_LEFT+="$p "
+    done
 }
+
+# 칸 하나의 결과를 적는다: 칸, 이름, 무엇이었나, 보낸 뒤에 적을 말.
+unstick_report() {
+    local how="$4"
+    [[ "$UNSTICK_LEFT" == *" $1 "* ]] && how='typed the nudge but it was NOT sent (still in the input box, or another window opened).'
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $1 ($2) $3; $how"
+}
+unstick_title() { "$1" display -p -t "$2" '#{pane_title}' 2>/dev/null | sed 's/^[^[:alnum:]]* //'; }
 
 # 띠만 뜬 칸에 「이어 가기」를 한 번 넣는다. 지금 계정이 찼으면 두고, 옮겨진 뒤 다음 분에 넣는다.
 unstick_bands() {
-    local tm="$1" bands="$2" now="$3" cur p screen title sent=''
+    local tm="$1" bands="$2" now="$3" cur p screen sent=''
     cur=$(POOL=default identify_current_account 2>/dev/null || true)
     unstick_has_room "$cur" || return 0
     touch "$UNSTICK_STATE"
@@ -3053,14 +3099,15 @@ unstick_bands() {
             '$1==p && $3==a && $2>t{f=1} END{exit !f}' "$UNSTICK_STATE" && continue
         screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
         unstick_is_band "$screen" || continue
-        unstick_has_draft "$tm" "$p" && continue   # 쓰던 글이 있으면 두고, 다음 분에 다시 본다
-        title=$("$tm" display -p -t "$p" '#{pane_title}' 2>/dev/null | sed 's/^[^[:alnum:]]* //')
+        [[ "$(unstick_box_of "$tm" "$p")" == empty ]] || continue   # 쓰던 글이 있으면 두고, 다음 분에 다시 본다
         echo "$p $now band-$cur" >> "$UNSTICK_STATE"
         "$tm" send-keys -t "$p" -l "$UNSTICK_BAND_NUDGE"
         sent+=" $p"
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) halted on the limit banner; nudged it to continue on Account-$cur."
     done
     unstick_enter "$tm" "$sent"
+    for p in $sent; do
+        unstick_report "$p" "$(unstick_title "$tm" "$p")" 'halted on the limit banner' "nudged it to continue on Account-$cur."
+    done
 }
 
 cmd_unstick() {
@@ -3102,7 +3149,7 @@ cmd_unstick() {
     for p in $hits; do
         screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
         unstick_is_dialog "$screen" || continue   # 그새 누가 닫았다
-        title=$("$tm" display -p -t "$p" '#{pane_title}' 2>/dev/null | sed 's/^[^[:alnum:]]* //')
+        title=$(unstick_title "$tm" "$p")
         "$tm" send-keys -t "$p" 1
         sleep 2
         screen=$("$tm" capture-pane -p -t "$p" 2>/dev/null) || continue
@@ -3111,15 +3158,17 @@ cmd_unstick() {
             continue
         fi
         echo "$p $now" >> "$UNSTICK_STATE"
-        if unstick_has_draft "$tm" "$p"; then
+        if [[ "$(unstick_box_of "$tm" "$p")" != empty ]]; then
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop); input has a draft, so no nudge."
         else
             "$tm" send-keys -t "$p" -l "$UNSTICK_NUDGE"
             sent+=" $p"
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Unstick: $p ($title) closed limit dialog (Stop) and nudged it to continue."
         fi
     done
     unstick_enter "$tm" "$sent"
+    for p in $sent; do
+        unstick_report "$p" "$(unstick_title "$tm" "$p")" 'closed limit dialog (Stop)' 'nudged it to continue.'
+    done
     # 상태 파일은 최근 것만 둔다.
     /usr/bin/awk -v now="$now" -v keep="$UNSTICK_REPEAT_SECONDS" -v band="$UNSTICK_BAND_REPEAT_SECONDS" \
         'now-$2 < ($3 == "" ? keep*4 : band)' "$UNSTICK_STATE" > "$UNSTICK_STATE.tmp" 2>/dev/null \
